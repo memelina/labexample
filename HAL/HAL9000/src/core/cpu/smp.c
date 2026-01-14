@@ -19,8 +19,8 @@ extern void ApAsmStub();
 
 #define SIPI_VECTOR_SHIFT                       12
 
-#define INIT_SLEEP                              (10*MS_IN_US)   // 10 ms = 10000us sleep
-#define SIPI_SLEEP                              (200)           // 200 us sleep
+#define INIT_SLEEP                              (10*MS_IN_US)   
+#define SIPI_SLEEP                              (200)           
 
 WARNING_PUSH
 GNU_WARNING_IGNORE("-Wenum-compare")
@@ -232,7 +232,6 @@ MSVC_WARNING_SUPPRESS(4127)
 
         if (!SUCCEEDED(status))
         {
-            // we failed, why?
             LOG_FUNC_ERROR("AcpiRetrieveNextCpu", status);
             break;
         }
@@ -287,7 +286,6 @@ MSVC_WARNING_SUPPRESS(4127)
 
         if (!SUCCEEDED(status))
         {
-            // we failed, why?
             LOG_FUNC_ERROR("AcpiRetrieveNextCpu", status);
             break;
         }
@@ -296,7 +294,6 @@ MSVC_WARNING_SUPPRESS(4127)
 
         if (CpuGetApicId() == pEntry->Id)
         {
-            // this is the BSP
             pCpu = GetCurrentPcpu();
             ASSERT(NULL != pCpu);
 
@@ -304,9 +301,7 @@ MSVC_WARNING_SUPPRESS(4127)
         }
         else
         {
-            // this is an AP
             status = CpuMuAllocCpu(&pCpu,
-            // C28039: The type of actual parameter 'pEntry->Id' should exactly match the type 'APIC_ID'
 MSVC_WARNING_SUPPRESS(28039)
                                    (APIC_ID) pEntry->Id,
                                    STACK_DEFAULT_SIZE,
@@ -477,11 +472,6 @@ SmpSendGenericIpiEx(
 
     __try
     {
-        // in the future we may have a preallocated array of pointers allocated in each
-        // PCPU structure. This would remove the need of memory allocation when sending
-        // IPIs and because the number of CPUs is limited not much memory is wasted
-        // E.g: even if there are 256 CPUs * sizeof(PVOID) => only 2KB of memory is used
-        // per CPU => 262KB extra
         pMatchingCpus = ExAllocatePoolWithTag(0,
                                               sizeof(PCPU*) * noOfMatchingCpus,
                                               HEAP_TEMP_TAG,
@@ -535,22 +525,16 @@ SmpSendGenericIpiEx(
             LockRelease(&pCpu->EventListLock, intrState);
         }
 
-        // notify processors
         _SmpSendIpcIpi(SendMode, Destination);
 
         if (WaitForHandling)
         {
-            /// if we sent the event to ourselves as well and we want to wait for handling completion
-            /// it is MANDATORY for INTERRUPTS to be turned ON and for our processor priority
-            /// to be strictly below IrqlIpiLevel
+        
             if (bSelfInDestination)
             {
                 ASSERT(INTR_ON == CpuIntrGetState());
                 ASSERT(LapicSystemGetPpr() < IrqlIpiLevel);
             }
-
-            // if WaitForHandling is FALSE it is possible for the event to already be
-            // de-allocated => not safe to call function
             IpcWaitForEventHandling(pCpuEvents);
         }
         pCpuEvents = NULL;
@@ -579,16 +563,12 @@ SmpCpuInit(
     STATUS status;
 
     status = STATUS_SUCCESS;
-
-    // initialize APIC
     status = LapicSystemInitializeCpu(m_smpData.ApicTimerVector);
     if (!SUCCEEDED(status))
     {
         LOG_FUNC_ERROR("ApicMapRegister", status);
         return status;
     }
-
-    // make sure TPR is 0
     AsmWriteCr8(0);
 
     return STATUS_SUCCESS;
@@ -660,8 +640,6 @@ _SmpInstallInterruptRoutines(
     LOG_FUNC_START;
 
     status = STATUS_SUCCESS;
-
-    // install APIC timer ISR
     status = _SmpInstallInterruptRoutine( _SmpApicTimerIsr, IrqlClockLevel, &m_smpData.ApicTimerVector );
     if (!SUCCEEDED(status))
     {
@@ -777,11 +755,6 @@ _SmpSetupInitialApStack(
     ASSERT(ResultingStack != NULL);
 
     pStackTop = InitialStack;
-
-    // setup 'return' stack
-    // 4 * sizeof(PVOID) for arguments
-    // sizeof(PVOID) for RA
-    // sizeof(PVOID) for proper alignment
     pStackTop = (pStackTop - SHADOW_STACK_SIZE - sizeof(PVOID) - sizeof(PVOID));
 #ifdef CAL_MSVC
     *((PQWORD)pStackTop) = (QWORD) ApInitCpu;

@@ -12,22 +12,9 @@ typedef struct _MEMORY_REGION_LIST
 
 typedef struct _PMM_DATA
 {
-    // Both of the highest physical address values are setup on initialization and
-    // remain unchanged, i.e. if the highest available address becomes later reserved
-    // HighestPhysicalAddressAvailable will not change.
-
-    // This points to the end of the highest physical address available in the system
-    // i.e. this is not reserved and can be used
-    // E.g: if the last available memory region starts at 0xFFFE'0000 and occupies a
-    // page HighestPhysicalAddressAvailable will be 0xFFFE'1000
+    
     PHYSICAL_ADDRESS    HighestPhysicalAddressAvailable;
-
-    // This includes the memory already reserved in the system, it is greater than or
-    // equal to HighestPhysicalAddressAvailable, depending on the arrangement of
-    // memory in the system.
     PHYSICAL_ADDRESS    HighestPhysicalAddressPresent;
-
-    // Total size of available memory over 1MB
     QWORD               PhysicalMemorySize;
 
     MEMORY_REGION_LIST  MemoryRegionList[EfiMaxMemoryType];
@@ -290,7 +277,7 @@ _PmmDetermineMemoryLimits(
 
         if (!_PmmIsMemoryUsable(memoryType))
         {
-            // we only care about usable RAM memory
+          
             continue;
         }
 

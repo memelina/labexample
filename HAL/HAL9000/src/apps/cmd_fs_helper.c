@@ -13,8 +13,6 @@
 #include "iomu.h"
 
 WARNING_PUSH
-
-// warning C4212: nonstandard extension used: function declaration used ellipsis
 MSVC_WARNING_DISABLE(4212)
 
 #define CMD_READFILE_BYTES_TO_READ_AT_A_TIME            (32*KB_SIZE)
@@ -70,7 +68,6 @@ void
                           );
     if (!SUCCEEDED(status))
     {
-        // try to open path as a directory
         status = IoCreateFile(&pFileObject,
                               File,
                               TRUE,
@@ -477,8 +474,6 @@ void
             printf("bytesWritten = %X\n", bytesWritten);
             ASSERT(bytesToWrite == bytesWritten);
 
-            //DumpMemory(pData, fileOffset, (DWORD)bytesWritten, TRUE, TRUE);
-
             bytesRemaining = bytesRemaining - bytesWritten;
             fileOffset = fileOffset + bytesWritten;
         }
@@ -683,7 +678,7 @@ _DisplayDirectoryInformation(
                     (0 == strcmp(fileName, ".."))
                     )
                 {
-                    // we don't go into dot or dot dot
+                
                     skip = TRUE;
                 }
 

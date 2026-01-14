@@ -28,7 +28,6 @@ Entry64(
     STATUS status;
     COMMON_LIB_INIT initSettings;
 
-    // We don't have commonlib support yet, as a result we have no way of asserting at this point
     if (!IS_STACK_ALIGNED) AsmHalt();
 
     status = STATUS_SUCCESS;
@@ -45,13 +44,9 @@ Entry64(
     status = CommonLibInit(&initSettings);
     if (!SUCCEEDED(status))
     {
-        // not good lads
+     
         AsmHalt();
     }
-
-    // No display configured yet
-    // // ASSERT_INFO(1 == argc, "We are always expecting a single parameter\n");
-    // // ASSERT_INFO(NULL != argv, "We are expecting a non-NULL pointer\n");
     if (argc != 1 || argv == NULL)
     {
         AsmHalt();
@@ -78,11 +73,7 @@ Entry64(
     KeyboardResetSystem();
 #endif
 
-    // will run until exit command
     CmdRun();
-
-    // uninitialize system
-    // at the end of this routine interrupts should be disabled
     SystemUninit();
 
     AsmHalt();

@@ -120,9 +120,6 @@ ExEventSignal(
 
         if (ExEventTypeSynchronization == Event->EventType)
         {
-            // sorry, we only wake one thread
-            // we must not clear the signal here, because the first thread which will
-            // wake up will claar it :)
             break;
         }
     }
@@ -166,10 +163,6 @@ ExEventWaitForSignal(
         ThreadTakeBlockLock();
         LockRelease(&Event->EventLock, dummyState);
         ThreadBlock();
-
-        // if we are waiting for a notification type event => all threads
-        // must be woken up => we have no reason to check the state of the
-        // event again
         if (ExEventTypeNotification == Event->EventType)
         {
             break;

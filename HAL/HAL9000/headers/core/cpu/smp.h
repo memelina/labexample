@@ -9,32 +9,24 @@ typedef union _SMP_DESTINATION
 {
     struct
     {
-        // Used for SmpIpiSendToCpu
+    
         _Strict_type_match_ APIC_ID ApicId;
     } Cpu;
     struct
     {
-        // Used for SmpIpiSendToGroup
+    
         _Strict_type_match_ CPU_AFFINITY Affinity;
     } Group;
-
-    // for SmpIpiSendToAllExcludingSelf
-    // SmpIpiSendToAllIncludingSelf and
-    // SmpIpiSendToSelf
     BYTE        __Reserved;
 } SMP_DESTINATION, *PSMP_DESTINATION;
 
 typedef enum _SMP_IPI_SEND_MODE
 {
-    // uses physical address
-    SmpIpiSendToCpu,
 
-    // sends to running CPU
+    SmpIpiSendToCpu,
     SmpIpiSendToSelf,
     SmpIpiSendToAllIncludingSelf,
     SmpIpiSendToAllExcludingSelf,
-
-    // uses logical address
     SmpIpiSendToGroup,
 
     SmpIpiSendMax = SmpIpiSendToGroup

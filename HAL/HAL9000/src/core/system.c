@@ -120,20 +120,16 @@ SystemInit(
                   TRUE
                   );
 
-    // if validation fails => the system will HALT
+    
     CpuMuValidateConfiguration();
 
     HalInitialize();
-
-    // install new GDT table
     status = GdtMuInit();
     if (!SUCCEEDED(status))
     {
         LOG_FUNC_ERROR("GdtMuInit", status);
         return status;
     }
-
-    // initialize serial communication
     status = SerialCommunicationInitialize(BootInformation->SerialPorts, BIOS_MAX_NO_OF_SERIAL_PORTS);
     if (!SUCCEEDED(status))
     {
@@ -169,10 +165,6 @@ SystemInit(
     }
 
     LOGL("CpuMuActivateFpuFeatures succeeded\n");
-     
-    // IDT handlers need to be initialized before
-    // MmuInitSystem is called because the VMM
-    // needs page fault handling to allocate memory
     status = InitIdtHandlers(GdtMuGetCS64Supervisor(), 0);
     if (!SUCCEEDED(status))
     {
@@ -199,8 +191,6 @@ SystemInit(
     }
 
     LOGL("EfiRuntimeInitSystem succeeded\n");
-
-    // BootInformation contents not valid from here, it is not mapped
     if (BootModuleCount > 0)
     {
         LOG("We have %d boot modules at %X\n", BootModuleCount, BootModules);
@@ -247,11 +237,8 @@ SystemInit(
 
     LOGL("SmpInit succeded\n");
 
-    // allocate PCPU structure for the BSP
-    // this needs to be before the call to IomuInitSystem because
-    // by the time we enable interrupts we want our TSS descriptor to be installed
+
     status = CpuMuAllocAndInitCpu(&pCpu,
-    // C28039: The type of actual parameter 'CpuGetApicId()' should exactly match the type 'APIC_ID'
 MSVC_WARNING_SUPPRESS(28039)
                                   CpuGetApicId(),
                                   STACK_DEFAULT_SIZE,
@@ -263,9 +250,6 @@ MSVC_WARNING_SUPPRESS(28039)
         return status;
     }
     LOGL("CpuMuAllocAndInitCpu succeeded\n");
-
-    // initialize IO system
-    // this also initializes the IDT
     status = IomuInitSystem(GdtMuGetCS64Supervisor(),m_systemData.NumberOfTssStacks );
     if (!SUCCEEDED(status))
     {
@@ -321,8 +305,6 @@ MSVC_WARNING_SUPPRESS(28039)
 
     SmpWakeupAps();
     LOGL("SmpWakeupAps completed\n");
-
-    // finish IOMU initialization
     status = IomuInitSystemAfterApWakeup();
     if (!SUCCEEDED(status))
     {
@@ -330,13 +312,9 @@ MSVC_WARNING_SUPPRESS(28039)
         return status;
     }
     LOGL("IomuInitSystemAfterApWakeup succeeded\n");
-
-    // we no longer need the lower memory mappings
     SmpCleanupLowerMemory();
 
     LOGL("SmpCleanupLowerMemory completed\n");
-
-    // After the APs have woken up we no longer need the 1:1 VA->PA mappings
     MmuDiscardIdentityMappings(kernelBaseAddress, kernelSize);
 
     LOGL("MmuDiscardIdentityMappings completed\n");
@@ -349,8 +327,6 @@ MSVC_WARNING_SUPPRESS(28039)
     }
 
     LOGL("MmuInitThreadingSystem succeded\n");
-
-    // IOMU late initialization: drivers + system partition determination
     status = IomuLateInit();
     if (!SUCCEEDED(status))
     {
@@ -359,16 +335,6 @@ MSVC_WARNING_SUPPRESS(28039)
     }
 
     LOGL("IOMU late initialization successfully completed\n");
-
-    // FIXME: Commented because the networking devices causes a kernel panic when a breakpoint is added in this function
-    // status = NetworkStackInit(TRUE);
-    // if (!SUCCEEDED(status))
-    // {
-    //     LOG_FUNC_ERROR("NetworkStackInit", status);
-    //     return status;
-    // }
-
-    // LOGL("Network stack successfully initialized\n");
 
     EFI_TIME Time;
     EfiRuntimeGetTime(&Time, NULL);
@@ -385,7 +351,5 @@ SystemUninit(
     LOGL("Finished command execution\n");
 
     LOGL("%s terminating!\n", OsInfoGetName());
-
-    // disable interrupts
     CpuIntrDisable();
 }

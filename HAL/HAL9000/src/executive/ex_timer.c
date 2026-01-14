@@ -29,16 +29,13 @@ ExTimerInit(
     Timer->Type = Type;
     if (Timer->Type != ExTimerTypeAbsolute)
     {
-        // relative time
-
-        // if the time trigger time has already passed the timer will
-        // be signaled after the first scheduler tick
+    
         Timer->TriggerTimeUs = IomuGetSystemTimeUs() + Time;
         Timer->ReloadTimeUs = Time;
     }
     else
     {
-        // absolute
+   
         Timer->TriggerTimeUs = Time;
     }
 

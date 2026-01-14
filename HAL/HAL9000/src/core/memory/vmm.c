@@ -9,6 +9,7 @@
 #include "vm_reservation_space.h"
 #include "thread_internal.h"
 #include "process_internal.h"
+#include "page_access_tracker.h"
 #include "mdl.h"
 #include "cal_annotate.h"
 #include "cal_assembly.h"
@@ -19,10 +20,6 @@
 typedef struct _VMM_DATA
 {
     VMM_RESERVATION_SPACE   VmmReservationSpace;
-
-
-    // Global paging related defines
-    // No matter what CR3 we're using the same WB and UC indexes will be used
     BYTE                    WriteBackIndex;
     BYTE                    UncacheableIndex;
 } VMM_DATA, *PVMM_DATA;
@@ -41,7 +38,7 @@ typedef FUNC_PageWalkCallback *PFUNC_PageWalkCallback;
 
 typedef struct _VMM_MAP_UNMAP_PAGE_WALK_CONTEXT
 {
-    // These fields are valid only when mapping memory in _VmMapPage
+
     PPAGING_DATA                    PagingData;
     PHYSICAL_ADDRESS                PhysicalAddressBase;
     PVOID                           VirtualAddressBase;
@@ -49,21 +46,14 @@ typedef struct _VMM_MAP_UNMAP_PAGE_WALK_CONTEXT
     PAGE_RIGHTS                     PageRights;
     BOOLEAN                         Invalidate;
     BOOLEAN                         Uncacheable;
-
-    // Valid only when unmapping memory in _VmUnmapPage;
     BOOLEAN                         ReleaseMemory;
 } VMM_MAP_UNMAP_PAGE_WALK_CONTEXT, *PVMM_MAP_UNMAP_PAGE_WALK_CONTEXT;
 
-// Used when determining the physical address, a/d bits and when resetting them
 typedef struct _VMM_RETRIEVE_PHYS_ACCESS_PAGE_WALK_CONTEXT
 {
     PHYSICAL_ADDRESS                PhysicalAddress;
-
-    // Returns the values of the A/D bits
     BOOLEAN                         Accessed;
     BOOLEAN                         Dirty;
-
-    // When set clears the A/D bits
     BOOLEAN                         ClearAccessed;
     BOOLEAN                         ClearDirty;
 } VMM_RETRIEVE_PHYS_ACCESS_PAGE_WALK_CONTEXT, *PVMM_RETRIEVE_PHYS_ACCESS_PAGE_WALK_CONTEXT;
@@ -141,8 +131,6 @@ _VmIsKernelRange(
     )
 {
     ASSERT(RangeSize != 0);
-
-    // Check both ends, if one of the addresses is a KM address => game over :)
     return _VmIsKernelAddress(Address) || _VmIsKernelAddress(PtrOffset(Address, RangeSize - 1));
 }
 
@@ -161,10 +149,6 @@ _VmmRetrieveReservationSpaceForAddress(
     else
     {
         PTHREAD pThread;
-
-        // by the time we have UM processes it's clear that we'll have a populated THREAD structure
-        // with a process to which it belongs
-
         pThread = GetCurrentThread();
 
         ASSERT(pThread != NULL);
@@ -397,8 +381,6 @@ VmmSetupPageTables(
 
     ASSERT(FramesReserved <= MAX_DWORD / PAGE_SIZE);
     sizeReservedForPagingStructures = FramesReserved * PAGE_SIZE;
-
-    // Current index should start at 1 because at 0 we have the CR3 (PML4 table address)
     PagingData->CurrentIndex = 1;
     PagingData->NumberOfFrames = FramesReserved;
     PagingData->BasePhysicalAddress = BasePhysicalAddress;
@@ -407,13 +389,6 @@ VmmSetupPageTables(
     LOG_TRACE_VMM("Will setup paging tables at physical address: 0x%X\n", PagingData->BasePhysicalAddress);
     LOG_TRACE_VMM("BaseAddress: 0x%X\n", pBaseVirtualAddress);
     LOG_TRACE_VMM("Size of paging tables: 0x%x\n", sizeReservedForPagingStructures);
-
-    // 1. We cannot zero the memory before mapping it (because it's not mapped)
-    // 2. We cannot zero it after it was mapped because we already have some entries
-    // populated to describe the mapped memory.
-
-    // This is not a problem anyway because when we setup a new paging structure we
-    // zero it anyway.
 
     VmmMapMemoryInternal(PagingDataWhereToMap,
                          PagingData->BasePhysicalAddress,
@@ -427,8 +402,6 @@ VmmSetupPageTables(
 
     if (PagingDataWhereToMap != PagingData)
     {
-        // Zero the newly mapped PML4 if we didn't map it in it's own
-        // paging structures - else it would already be populated
         memzero(pBaseVirtualAddress, PAGE_SIZE);
     }
 
@@ -445,20 +418,7 @@ VmmChangeCr3(
 {
     ASSERT(IsAddressAligned(Pml4Base,PAGE_SIZE));
     ASSERT(PCID_IS_VALID(Pcid));
-
-    // Intel System Programming Manual Vol 3C
-    // Section 4.10.4.1 Operations that Invalidate TLBs and Paging-Structure Caches
-
-    // If CR4.PCIDE = 1 and bit 63 of the instruction�s source operand is 0, the instruction invalidates all TLB
-    // entries associated with the PCID specified in bits 11:0 of the instruction�s source operand except those for
-    // global pages.It also invalidates all entries in all paging - structure caches associated with that PCID.It is not
-    // required to invalidate entries in the TLBs and paging - structure caches that are associated with other PCIDs.
-
-    // If CR4.PCIDE = 1 and bit 63 of the instruction�s source operand is 1, the instruction is not required to
-    // invalidate any TLB entries or entries in paging - structure caches.
     AsmWriteCr3((Invalidate ? 0 : MOV_TO_CR3_DO_NOT_INVALIDATE_PCID_MAPPINGS) | (QWORD)Pml4Base | Pcid);
-
-    /// TODO: This should be broadcast on all CPUs to invalidate their mappings for PCID Pcid
 }
 
 _No_competing_thread_
@@ -505,8 +465,6 @@ _VmmMapDescribedRegion(
                              FALSE,
                              FALSE,
                              PagingData);
-
-        // advance to the next VA->PA physical mapping
         currentOffset += alignedPaSize;
     }
 }
@@ -532,19 +490,9 @@ VmmAllocRegionEx(
     PHYSICAL_ADDRESS pa;
 
     ASSERT(Size != 0);
-
-    // We need at least one of these flags set, else we have nothing to do
     ASSERT(IsFlagOn(AllocType, VMM_ALLOC_TYPE_COMMIT | VMM_ALLOC_TYPE_RESERVE));
-
-    // If the MDL is non-NULL we must have the VMM_ALLOC_TYPE_NOT_LAZY set,
-    // we don't have an implementation for allocating a VA lazily for memory ranges described by a MDL
     ASSERT(Mdl == NULL || IsBooleanFlagOn(AllocType, VMM_ALLOC_TYPE_NOT_LAZY));
-
-    // We currently do not support mapping zero pages
     ASSERT(!IsBooleanFlagOn(AllocType, VMM_ALLOC_TYPE_ZERO));
-
-    // We cannot have both the Mdl and the FileObject non-NULL, the region either is already backed up by some physical
-    // frames or it is backed up by a file, or it is not backed up by anything
     ASSERT((Mdl == NULL) || (FileObject == NULL));
 
     status = STATUS_SUCCESS;
@@ -579,20 +527,13 @@ VmmAllocRegionEx(
 
             if (Mdl != NULL)
             {
-                // If we received a MDL as a parameter => we already have some initialized physical frames
-                // which we want to map to pBaseAddress
+            
                 ASSERT(Mdl->ByteCount <= alignedSize);
 
                 _VmmMapDescribedRegion(pBaseAddress, Mdl, Rights, PagingData);
             }
             else
             {
-                // This area is not described by an MDL, we need to reserve it now
-                // We will ask for a continuous number of frames, we have no way of
-                // asking for discontinuous frames - even if we call the function multiple
-                // times with 1 frame we probably will receive a continuous mapping because
-                // there is noone else requesting physical frames in the meantime
-
                 ASSERT(alignedSize / PAGE_SIZE <= MAX_DWORD);
                 DWORD noOfFrames = (DWORD)(alignedSize / PAGE_SIZE);
 
@@ -611,14 +552,10 @@ VmmAllocRegionEx(
                                      Uncacheable,
                                      PagingData
                 );
-
-                // Check if the mapping is backed up by a file
                 if (FileObject != NULL)
                 {
                     QWORD fileOffset;
                     QWORD bytesRead;
-
-                    // make sure we read from the start of the file
                     fileOffset = 0;
 
                     status = IoReadFile(FileObject,
@@ -636,9 +573,6 @@ VmmAllocRegionEx(
 
                     // zero the rest of the file
                     ASSERT(alignedSize - bytesRead <= MAX_DWORD);
-
-                    // memzero the rest of the allocation (in case the size of the allocation is greater than the
-                    // size of the file)
                     memzero(PtrOffset(pBaseAddress, bytesRead), (DWORD)(alignedSize - bytesRead));
                 }
             }
@@ -722,9 +656,6 @@ VmmFreeRegionEx(
         ASSERT( 0 != alignedSize);
 
         LOG_TRACE_VMM("Will free %U bytes of memory starting from VA: 0x%X\n", alignedSize, alignedAddress );
-
-        // un-map memory
-        // this must be called without the reservation lock taken
         MmuUnmapMemoryEx(alignedAddress,
                          alignedSize,
                          Release,
@@ -752,8 +683,6 @@ VmmSolvePageFault(
 
     ASSERT(INTR_OFF == CpuIntrGetState());
     ASSERT(PagingData != NULL);
-
-    // we will certainly not use the first virtual page of memory
     if (NULL == (PVOID) AlignAddressLower(FaultingAddress, PAGE_SIZE))
     {
         return FALSE;
@@ -782,8 +711,6 @@ VmmSolvePageFault(
     fileOffset = 0;
     bytesReadFromFile = 0;
 
-    // See if the VA is already committed and retrieve its description (the page rights with which it was mapped,
-    // cacheability and for memory backed by files the FILE_OBJECT and corresponding offset in file)
     bAccessValid = VmReservationCanAddressBeAccessed(_VmmRetrieveReservationSpaceForAddress(FaultingAddress),
                                                      FaultingAddress,
                                                      RightsRequested,
@@ -799,15 +726,10 @@ VmmSolvePageFault(
             PHYSICAL_ADDRESS pa;
             PVOID alignedAddress;
 
-            // solve #PF
-
-            // 1. Reserve one frame of physical memory
             pa = PmmReserveMemory(1);
             ASSERT(NULL != pa);
 
             alignedAddress = (PVOID)AlignAddressLower(FaultingAddress, PAGE_SIZE);
-
-            // 2. Map the aligned faulting address to the newly acquired physical frame
             MmuMapMemoryInternal(pa,
                                  PAGE_SIZE,
                                  pageRights,
@@ -817,7 +739,6 @@ VmmSolvePageFault(
                                  PagingData
                                  );
 
-            // 3. If the virtual address is backed by a file read its contents
             if (pBackingFile != NULL)
             {
                 LOGL("Will read data from file 0x%X and offset 0x%X\n", pBackingFile, fileOffset);
@@ -837,14 +758,9 @@ VmmSolvePageFault(
                 ASSERT(bytesReadFromFile <= PAGE_SIZE);
             }
 
-            // 4. Zero the rest of the memory (in case the remaining file size was smaller than a page
-            /// TODO: check if this is really necessary (we have a ZERO worker thread already!)
+    
             if (bytesReadFromFile != PAGE_SIZE)
             {
-                /// TODO: Check if we really need to remove the WP (I'd rather not do this)
-                /// According to the Intel manual the WP flag has nothing to do with accessing UM pages
-                /// It is more generic, if WP is set => supervisor accesses can write to any virtual address
-                /// even if it is read-only
                 AsmWriteCr0(AsmReadCr0() & ~CR0_WP);
                 memzero(PtrOffset(alignedAddress, bytesReadFromFile), PAGE_SIZE - (DWORD)bytesReadFromFile);
                 AsmWriteCr0(AsmReadCr0() | CR0_WP);
@@ -852,9 +768,17 @@ VmmSolvePageFault(
 
             if (NULL != pCpu)
             {
-                // solved another page fault :)
                 pCpu->PageFaults = pCpu->PageFaults + 1;
             }
+
+            if (!bKernelAddress && PagingData != NULL) {
+                PTHREAD pThread = GetCurrentThread();
+                if (pThread != NULL && pThread->Process != NULL && pThread->Process->PageAccessTracker != NULL) {
+                    QWORD alignedAddrValue = (QWORD)AlignAddressLower(FaultingAddress, PAGE_SIZE);
+                    PageAccessTrackerIncrementAccess(pThread->Process->PageAccessTracker, alignedAddrValue);
+                }
+            }
+
             bSolvedPageFault = TRUE;
         }
     }
@@ -971,9 +895,7 @@ VmmDestroyVirtualAddressSpace(
 
     if (ReservationSpace->ReservationList != NULL)
     {
-        /// TODO: go through each reservation belonging to the process and
-        /// release all the physical frames used (else we have physical memory leaks :) - not fun)
-
+      
         VmmFreeRegion(ReservationSpace->ReservationList, 0, VMM_FREE_TYPE_RELEASE);
         ReservationSpace->ReservationList = NULL;
     }
@@ -1001,7 +923,7 @@ VmmIsBufferValid(
 
     if (!KernelAccess && _VmIsKernelRange(Buffer, BufferSize))
     {
-        // We shouldn't be accessing from UM kernel buffers :)
+       
         LOG_TRACE_VMM("Usermode code should not be accessing kernel memory between 0x%X -> 0x%X\n",
                   BufferSize, PtrOffset(BufferSize, BufferSize - 1));
         return STATUS_MEMORY_PREVENTS_USERMODE_ACCESS;
@@ -1040,19 +962,14 @@ _VmSetupPagingStructure(
     ASSERT(NULL != PagingData);
     ASSERT(NULL != PagingStructure);
 
-    // request 1 frame of physical memory
     physicalAddr = _VmRetrieveNextPhysicalAddressForPagingStructure(PagingData);
     flags.Writable = TRUE;
     flags.Executable = TRUE;
     flags.PagingStructure = TRUE;
     flags.UserAccess = !PagingData->KernelSpace;
-
-    // for paging structure PA2VA can always be used :)
     PteMap(PagingStructure, physicalAddr, flags);
 
     PageInvalidateTlb((PVOID)PA2VA(physicalAddr));
-
-    // Zero the current paging structure entry => we cannot get stray memory accesses
     memzero((PVOID)PA2VA(physicalAddr), PAGE_SIZE);
 }
 
@@ -1108,8 +1025,7 @@ _VmWalkPagingTables(
     IN_OPT  PVOID                       Context
     )
 {
-    // we may need to map multiple pages => we iterate until we map all the
-    // addresses
+
     for(QWORD offset = 0;
         offset < Size;
         offset = offset + PAGE_SIZE)
@@ -1118,8 +1034,6 @@ _VmWalkPagingTables(
         BOOLEAN bContinue;
         PVOID currentVa;
         PHYSICAL_ADDRESS curStructPa;
-
-        // address to map
         currentVa = PtrOffset(BaseAddress, offset);
 
         offsets[0] = MASK_PML4_OFFSET(currentVa);
@@ -1208,16 +1122,12 @@ BOOLEAN
         PteMap(PageTable, physAddr, flags);
 
         PageInvalidateTlb(VirtualAddress);
-
-        /// TODO: signal other processors to invalidate the mapping
     }
     else
     {
-        // paging structure
+       
         _VmSetupPagingStructure(pPageContext->PagingData, PageTable);
     }
-
-    // continue iteration
     return TRUE;
 }
 
@@ -1259,11 +1169,7 @@ BOOLEAN
         {
             MmuReleaseMemory(pa, 1);
         }
-
-        /// TODO: signal other processors to invalidate the mapping
     }
-
-    // continue iteration
     return TRUE;
 }
 
@@ -1350,26 +1256,10 @@ BOOLEAN
 
             if (bInvalidatePage)
             {
-                // 4.10.4.2 Recommended Invalidation
-                // If software modifies a paging - structure entry that maps a page(rather than referencing
-                // another paging structure), it should execute INVLPG for any linear address with a page
-                // number whose translation uses that paging - structure entry.
-
-                // 4.10.4.3 Optional Invalidation
-                // If a paging - structure entry is modified to change the accessed flag from 1 to 0, failure
-                // to perform an invalidation may result in the processor not setting that bit in response to
-                // a subsequent access to a linear address whose translation uses the entry.Software cannot
-                // interpret the bit being clear as an indication that such an access has not occurred.
-
-                // If software modifies a paging - structure entry that identifies the final physical address
-                // for a linear address (either a PTE or a paging - structure entry in which the PS flag is 1)
-                // to change the dirty flag from 1 to 0, failure to perform an invalidation may result in the
-                // processor not setting that bit in response to a subsequent write to a linear address whose
-                // translation uses the entry.Software cannot interpret the bit being clear as an indication
-                // that such a write has not occurred.
+               
                 PageInvalidateTlb(VirtualAddress);
 
-                /// TODO: signal other processors to invalidate the mapping
+             
             }
         }
     }

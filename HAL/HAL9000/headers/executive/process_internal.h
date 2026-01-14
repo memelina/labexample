@@ -6,6 +6,7 @@
 #include "synch.h"
 #include "ex_event.h"
 #include "mutex.h"
+#include "page_access_tracker.h"
 
 #define PROCESS_MAX_PHYSICAL_FRAMES     16
 #define PROCESS_MAX_OPEN_FILES          16
@@ -14,53 +15,37 @@ typedef struct _PROCESS
 {
     REF_COUNT                       RefCnt;
 
-    // The PIDs will also be used for the CR3 PCID
     PID                             Id;
 
-    // DO NOT CHANGE THE NAME OF THIS FIELD
     char*                           ProcessName;
 
-    // Command line related
-
-    // The command line also contains the ProcessName
     char*                           FullCommandLine;
     DWORD                           NumberOfArguments;
 
-    // Signaled when the last thread is removed from the
-    // process list
     EX_EVENT                        TerminationEvt;
 
-    // Valid only if TerminationEvt is signaled. The status
-    // of the process is given by the status of the last
-    // exiting thread from the process.
     STATUS                          TerminationStatus;
 
     LOCK                            ThreadListLock;
 
-    // DO NOT CHANGE THE NAME OF THIS FIELD
     _Guarded_by_(ThreadListLock)
     LIST_ENTRY                      ThreadList;
 
     _Guarded_by_(ThreadListLock)
     volatile DWORD                  NumberOfThreads;
 
-    // The difference between NumberOfThreads and ActiveThreads is the following
-    // ActiveThreads represents number of threads in process which have not died have
-    // NumberOfThreads includes the threads which died but have not yet been destroyed
     _Interlocked_
     volatile DWORD                  ActiveThreads;
 
-    // Links all the processes in the global process list
     LIST_ENTRY                      NextProcess;
 
-    // Pointer to the process' paging structures
     struct _PAGING_LOCK_DATA*       PagingData;
 
-    // Pointer to the process' executable loader context
     PVOID                           LoaderContext;
 
-    // VaSpace used only for UM virtual memory allocations
     struct _VMM_RESERVATION_SPACE*  VaSpace;
+
+    struct _PAGE_TRACKING_DATA*     PageAccessTracker;
 } PROCESS, *PPROCESS;
 
 //******************************************************************************

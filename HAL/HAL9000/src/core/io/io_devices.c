@@ -12,8 +12,6 @@
 #include "cal_annotate.h"
 #include "cal_seh.h"
 
-/// TODO: These function calls cross trust boundaries, validate parameters
-/// and do not ASSERT
 ALWAYS_INLINE
 static
 BOOLEAN
@@ -84,7 +82,6 @@ IoCreateDevice(
 
         if (DeviceTypeVolume == pDevice->DeviceType)
         {
-            // we need to allocate a volume parameter block
             _IoAllocateVpb(pDevice);
         }
 
@@ -93,16 +90,9 @@ IoCreateDevice(
         MutexInit(&pDevice->DeviceLock, FALSE);
         MutexSetName(&pDevice->DeviceLock, "DeviceLock");
 
-        // insert device into list
-        /// TODO: need to lock
-        /// Actually this is debatable: the IoCreateDevice should normally be called only in the DriverEntry portion
-        /// of the driver which is single-threaded. Because we have no PNP support (ATM) I see no way in which we could
-        /// have a problem by not synchronizing access to this list.
 
         InsertTailList(&DriverObject->DeviceList, &pDevice->NextDevice);
         DriverObject->NoOfDevices = DriverObject->NoOfDevices + 1;
-
-        // set driver object
         pDevice->DriverObject = DriverObject;
     }
     __finally
@@ -122,9 +112,6 @@ IoCreateDevice(
             }
         }
     }
-
-    // if we failed => pDevice will be NULL,
-    // else it will point to the new device object
     return pDevice;
 }
 
@@ -207,8 +194,6 @@ IoCreateDriver(
         strcpy(pDriver->DriverName, DriverName);
 
         InitializeListHead(&pDriver->DeviceList);
-
-        // call driver entry
         status = DriverEntry(pDriver);
         if (!SUCCEEDED(status))
         {
@@ -287,11 +272,6 @@ IoAllocateIrp(
         LOG_FUNC_ERROR_ALLOC("HeapAllocatePoolWithTag", irpSize );
         return NULL;
     }
-
-    // set current stack location
-    // this is intentionally not set to StackSize - 1 because
-    // at each call to IoCallDriver it is decremented => the
-    // current stack location will properly point to StackSize - 1
     pIrp->CurrentStackLocation = StackSize;
 
     LOG_FUNC_END;
@@ -387,14 +367,12 @@ IoCallDriver(
     {
         if (!IsAddressAligned(pStackLocation->Parameters.ReadWrite.Length, Device->DeviceAlignment))
         {
-            // read/write length not aligned to device requirement
             LOG_ERROR("ReadWrite length does not satisfy alignment requirement\nRequested: 0x%X, Required: 0x%x\n", pStackLocation->Parameters.ReadWrite.Length, Device->DeviceAlignment);
             return STATUS_DEVICE_ALIGNMENT_NO_SATISFIED;
         }
 
         if (!IsAddressAligned(pStackLocation->Parameters.ReadWrite.Offset, Device->DeviceAlignment))
         {
-            // read/write offset not aligned to device requirement
             LOG_ERROR("ReadWrite offset does not satisfy alignment requirement\nRequested: 0x%X, Required: 0x%x\n", pStackLocation->Parameters.ReadWrite.Offset, Device->DeviceAlignment);
             return STATUS_DEVICE_ALIGNMENT_NO_SATISFIED;
         }
@@ -732,9 +710,6 @@ IoGetDevicesByType(
     )
 {
     ASSERT(_IoIsValidDeviceType(DeviceType));
-
-    // warning C6001: Using uninitialized memory (this warning is a caused by a SAL bug)
-    // NumberOfDevices is an OUT parameter to IomuGetDevicesByType as well
 MSVC_WARNING_SUPPRESS(6001)
     return IomuGetDevicesByType(DeviceType, DeviceObjects, NumberOfDevices);
 }
@@ -755,10 +730,6 @@ IoFreeTemporaryData(
 
 PTR_SUCCESS
 PIRP
-// Warning C6101 Returning uninitialized memory '*OutputBuffer'. A successful path through
-// the function does not set the named _Out_ parameter.
-// I'm really not proud of this, but there is no other way to tell SAL what's going on
-// and Microsoft does the exact same hack... You learn from the best!
 MSVC_WARNING_SUPPRESS(6101)
 IoBuildDeviceIoControlRequest(
     IN          DWORD            IoControlCode,

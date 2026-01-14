@@ -82,14 +82,9 @@ itoa(
         index++;
     }
 
-    // we convert the number and get a
-    // reversed ordered string
     while (0 != value)
     {
-        // we get the current digit
         int digit = (value % base);
-
-        // we convert it to an ASCII character
         if (digit > 9)
         {
             buffer[index] = (char)(digit - 10) + 'A';
@@ -108,13 +103,10 @@ itoa(
         buffer[index] = '-';
         index++;
     }
-
-    // we null terminate the string
     buffer[index] = '\0';
 
     for (i = 0; i < index / 2; ++i)
     {
-        // we reverse the string to have it ordered right
         swap((BYTE*)&buffer[i], (BYTE*)&buffer[index - i - 1]);
     }
 }
@@ -156,10 +148,6 @@ atoi(
         BYTE currentCharValue;
 
         ASSERT(isascii(buffer[i]));
-
-        // it's ok to use tolower even if we have a digit
-        // because they are 0x30 -> 0x39 and an OR with 0x20 leaves
-        // them unmodified
         c = tolower(buffer[i]);
 
         if ('0' <= c && c <= '9')
@@ -175,9 +163,11 @@ atoi(
             currentCharValue = MAX_BYTE;
         }
 
-        ASSERT( currentCharValue < base );
+        if (currentCharValue >= base)
+        {
+            break;
+        }
 
-        // digit
         value = value * base + currentCharValue;
     }
 
@@ -189,8 +179,6 @@ atoi(
     }
     else
     {
-        // we can either have any negative number
-        // or positive numbers smaller or equal to MAX_DWORD
         ASSERT( negative || (value <= MAX_DWORD) );
 
         *((PDWORD)valueAddress) = (DWORD) value;

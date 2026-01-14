@@ -22,11 +22,7 @@
 
 
 WARNING_PUSH
-
-// warning C4212: nonstandard extension used: function declaration used ellipsis
 MSVC_WARNING_DISABLE(4212)
-
-// warning C4029: declared formal parameter list different from definition
 MSVC_WARNING_DISABLE(4029)
 
 static FUNC_IpcProcessEvent _CmdIpiCmd;
@@ -38,8 +34,6 @@ static FUNC_IpcProcessEvent _CmdIpiCmd;
 typedef struct _BOUND_THREAD_CTX
 {
     DWORD                   CpuUsage;
-
-    // Valid only for IO bound threads
     DWORD                   EventWaitTimes;
     EX_EVENT                Event;
 } BOUND_THREAD_CTX, *PBOUND_THREAD_CTX;
@@ -107,9 +101,6 @@ void
     {
         PPCPU pCpu = CONTAINING_RECORD( pCurEntry, PCPU, ListEntry);
         QWORD totalTicks = pCpu->ThreadData.IdleTicks + pCpu->ThreadData.KernelTicks;
-
-        // we can't do division by 0 => we only divide by totalTicks if the tick count is different
-        // from 0
         QWORD percentage = 0 != totalTicks ? ( pCpu->ThreadData.IdleTicks * 10000 ) / totalTicks : 0;
 
         printf("%7x%c", pCpu->ApicId, '|' );
@@ -256,8 +247,6 @@ void
 {
     PLIST_ENTRY pCpuListHead;
     PLIST_ENTRY pCurEntry;
-
-    /// 2K on stack
     QWORD grandTotal[NO_OF_TOTAL_INTERRUPTS] = { 0 };
     QWORD total = 0;
 
@@ -567,9 +556,6 @@ void
             LOG_FUNC_ERROR_ALLOC("ExAllocatePoolWithTag", sizeof(BOUND_THREAD_CTX) * (cpuBound + ioBound));
             __leave;
         }
-
-        // Create the CPU bound threads to execute the _ThreadCpuBound function
-        // Each thread will keep the processor busy for CPU_BOUND_CPU_USAGE us (currently 100 ms)
         for (DWORD i = 0; i < cpuBound; ++i)
         {
             char thName[MAX_PATH];
@@ -590,9 +576,6 @@ void
             }
         }
 
-        // Create the IO bound threads to execute the _ThreadIoBound function
-        // These threads will block waiting for an executive event IO_BOUND_EVENT_TIMES times (currently 25 seconds)
-        // After they will be woken up they will also keep the CPU busy for IO_BOUND_CPU_USAGE us (currently 0 ms)
         for (DWORD i = 0; i < ioBound; ++i)
         {
             char thName[MAX_PATH];
@@ -615,8 +598,6 @@ void
                 __leave;
             }
         }
-
-        // The main thread will signal all the IO bound events every 50 ms thus waking the IO bound threads
         for (DWORD i = 0; i < IO_BOUND_EVENT_TIMES; ++i)
         {
             PitSleep(50 * MS_IN_US);
@@ -625,24 +606,16 @@ void
                 ExEventSignal(&pCtx[j+cpuBound].Event);
             }
         }
-
-        // Wait for all the threads to finish their execution
         for (DWORD i = 0; i < cpuBound + ioBound; ++i)
         {
             ThreadWaitForTermination(pThreads[i],
                                      &status);
         }
-
-        // Destroy the executive events
         for (DWORD i = 0; i < ioBound; ++i)
         {
             ExEventDestroy(&pCtx[i+cpuBound].Event);
         }
-
-        // List the threads statistics
         CmdListThreads(0);
-
-        // Actually close the thread handles so the thread structures can be destroyed
         for (DWORD i = 0; i < cpuBound + ioBound; ++i)
         {
             ThreadCloseHandle(pThreads[i]);
@@ -784,4 +757,154 @@ STATUS
     return STATUS_SUCCESS;
 }
 
-WARNING_POP
+static FUNC_ThreadStart _TestDescendentsLeafThread;
+static FUNC_ThreadStart _TestDescendentsMiddleThread;
+static FUNC_ThreadStart _TestDescendentsFirstThread;
+
+STATUS
+(CDECL MS_ABI _TestDescendentsLeafThread)(
+    IN_OPT      PVOID       Context
+    )
+{
+    UNREFERENCED_PARAMETER(Context);
+
+    printf("Leaf thread executing\n");
+    return STATUS_SUCCESS;
+}
+
+STATUS
+(CDECL MS_ABI _TestDescendentsMiddleThread)(
+    IN_OPT      PVOID       Context
+    )
+{
+    STATUS status;
+    PTHREAD pThread;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    printf("Middle thread creating a child thread\n");
+    status = ThreadCreate("TestDesc-Middle-Child",
+                          ThreadPriorityDefault,
+                          _TestDescendentsLeafThread,
+                          NULL,
+                          &pThread);
+    if (!SUCCEEDED(status))
+    {
+        printf("ERROR: Middle thread failed to create child\n");
+        return status;
+    }
+    ThreadWaitForTermination(pThread, &status);
+    printf("Middle thread's child completed\n");
+    ThreadCloseHandle(pThread);
+
+    printf("Middle thread finished\n");
+    return STATUS_SUCCESS;
+}
+
+STATUS
+(CDECL MS_ABI _TestDescendentsFirstThread)(
+    IN_OPT      PVOID       Context
+    )
+{
+    STATUS status;
+    PTHREAD pThread;
+    DWORD i;
+    STATUS childStatus;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    printf("First thread creating 10 child threads\n");
+    for (i = 0; i < 10; ++i)
+    {
+        char threadName[MAX_PATH];
+
+        snprintf(threadName, MAX_PATH, "TestDesc-First-Child-%u", i);
+
+        status = ThreadCreate(threadName,
+                              ThreadPriorityDefault,
+                              _TestDescendentsLeafThread,
+                              NULL,
+                              &pThread);
+        if (!SUCCEEDED(status))
+        {
+            printf("ERROR: First thread failed to create child %u\n", i);
+            return status;
+        }
+        ThreadWaitForTermination(pThread, &childStatus);
+        ThreadCloseHandle(pThread);
+    }
+
+    printf("First thread finished\n");
+    return STATUS_SUCCESS;
+}
+
+void
+(CDECL CmdTestDescendents)(
+    IN      QWORD       NumberOfParameters
+    )
+{
+    STATUS status;
+    PTHREAD pThread1;
+    PTHREAD pThread2;
+    PTHREAD pThread3;
+    STATUS exitStatus;
+
+    ASSERT(NumberOfParameters == 0);
+
+    printf("Starting descendant count test\n");
+    printf("Creating 3 threads with the following hierarchy:\n");
+    printf("  Thread 1: will create 10 additional threads\n");
+    printf("  Thread 2: will create 1 additional thread (which also creates another)\n");
+    printf("  Thread 3: will not create any additional threads\n\n");
+    status = ThreadCreate("TestDesc-Thread1",
+                          ThreadPriorityDefault,
+                          _TestDescendentsFirstThread,
+                          NULL,
+                          &pThread1);
+    if (!SUCCEEDED(status))
+    {
+        printf("ERROR: Failed to create Thread 1\n");
+        return;
+    }
+    status = ThreadCreate("TestDesc-Thread2",
+                          ThreadPriorityDefault,
+                          _TestDescendentsMiddleThread,
+                          NULL,
+                          &pThread2);
+    if (!SUCCEEDED(status))
+    {
+        printf("ERROR: Failed to create Thread 2\n");
+        ThreadCloseHandle(pThread1);
+        return;
+    }
+    status = ThreadCreate("TestDesc-Thread3",
+                          ThreadPriorityDefault,
+                          _TestDescendentsLeafThread,
+                          NULL,
+                          &pThread3);
+    if (!SUCCEEDED(status))
+    {
+        printf("ERROR: Failed to create Thread 3\n");
+        ThreadCloseHandle(pThread1);
+        ThreadCloseHandle(pThread2);
+        return;
+    }
+    printf("Waiting for threads to complete...\n\n");
+    
+    ThreadWaitForTermination(pThread1, &exitStatus);
+    printf("Thread 1 completed with status 0x%x\n", exitStatus);
+    
+    ThreadWaitForTermination(pThread2, &exitStatus);
+    printf("Thread 2 completed with status 0x%x\n", exitStatus);
+    
+    ThreadWaitForTermination(pThread3, &exitStatus);
+    printf("Thread 3 completed with status 0x%x\n", exitStatus);
+    printf("\nFinal thread list:\n");
+    CmdListThreads(0);
+    ThreadCloseHandle(pThread1);
+    ThreadCloseHandle(pThread2);
+    ThreadCloseHandle(pThread3);
+
+    printf("\nDescendant count test completed\n");
+}
+

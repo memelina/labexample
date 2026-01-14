@@ -32,8 +32,6 @@ GdtMuInit(
 
     status = STATUS_SUCCESS;
 
-    // NULL descriptor is guaranteed by HAL no need to place it
-
     for (SEL_PRIV selPriv = SelPrivillegeSupervisor; selPriv < SelPrivillegeReserved; ++selPriv)
     {
         for (SEL_OP_MODE opMode = SelOpMode32; opMode < SelOpModeReserved; ++opMode)
@@ -124,8 +122,7 @@ GdtMuReload(
     IN          BOOLEAN         PreserveFsBase
     )
 {
-    // The initialization is done just because the compiler is retarded :)
-    // It thinks we might write the oldGs/FsBase values without reading them
+
     QWORD oldGsBase = 0;
     QWORD oldFsBase = 0;
 

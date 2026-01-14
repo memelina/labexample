@@ -76,3 +76,7 @@ void
     IN_Z    char*       CpuBoundString,
     IN_Z    char*       IoBoundString
     );
+void
+(CDECL CmdTestDescendents)(
+    IN      QWORD       NumberOfParameters
+    );

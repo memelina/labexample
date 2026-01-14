@@ -36,8 +36,6 @@
 #define HAL9000_SYSTEM_FILE_NAME            "HAL9000.ini"
 
 WARNING_PUSH
-
-// warning C4201: nonstandard extension used: nameless struct/union
 MSVC_WARNING_DISABLE(4201)
 typedef union ALIGN(8) _UPTIME
 {
@@ -121,7 +119,6 @@ static const DRIVER_DECLARATION DRIVER_NAMES[] = {
     DECLARE_DRIVER("vol", VolDriverEntry, FALSE),
     DECLARE_DRIVER("fat", FatDriverEntry, FALSE),
     DECLARE_DRIVER("swapfs", SwapFsDriverEntry, FALSE),
-    // DECLARE_DRIVER("eth82574L", Eth82574LDriverEntry, FALSE) // FIXME: Commented because the networking devices causes a kernel panic when a breakpoint is added in this function
 };
 
 static FUNC_CompareFunction     _VpbCompareFunction;
@@ -248,8 +245,6 @@ IomuPreinitSystem(
     ASSERT( bitmapSize == sizeof(m_iomuData.BitmapBuffer));
 
     BitmapInit(&m_iomuData.InterruptBitmap, m_iomuData.BitmapBuffer);
-
-    // reserve bits for exceptions
     BitmapSetBits(&m_iomuData.InterruptBitmap, 0, NO_OF_RESERVED_EXCEPTIONS );
 
     LockInit(&m_iomuData.GlobalInterruptLock);
@@ -277,8 +272,6 @@ IomuInitSystem(
         return status;
     }
     LOGL("PciSystemInit suceeded\n");
-
-    // we must initialize the PIC before we enable the IO APIC
     PicInitialize(PIC_MASTER_OFFSET, PIC_SLAVE_OFFSET);
     LOGL("Legacy PIC inititialized\n");
 
@@ -289,11 +282,6 @@ IomuInitSystem(
         return status;
     }
     LOGL("IoApicSystemInit suceeded\n");
-
-    // We re-initialize the IDT handlers after we created the TSS stacks for the
-    // current CPU. We first initialized them with 0 TSS stacks to be able to
-    // satisfy page faults and to be able to detect an early exception when we
-    // modify early boot code.
     status = InitIdtHandlers(CodeSelector, NumberOfTssStacks);
     if (!SUCCEEDED(status))
     {
@@ -302,8 +290,6 @@ IomuInitSystem(
     }
 
     LOGL("InitIdtHandlers succeeded\n");
-
-    // retrieve PCI devices and hierarchy
     status = _IomuRetrievePciDevicesAndEstablishHierarchy();
     if (!SUCCEEDED(status))
     {
@@ -332,8 +318,6 @@ IomuInitSystem(
         return status;
     }
     LOGL("_IomuSetupPit succeeded\n");
-
-    // setup KBD
     status = KeyboardInitialize(IrqKeyboard);
     if (!SUCCEEDED(status))
     {
@@ -367,8 +351,6 @@ IomuInitSystemAfterApWakeup(
         return status;
     }
     LOGL("IoApicLateSystemInit succeeded\n");
-
-    // unmask IO Apic interrupts
     IoApicSystemEnableRegisteredInterrupts();
 
     return status;
@@ -380,11 +362,6 @@ IomuAckInterrupt(
     )
 {
     LapicSystemSendEOI(InterruptIndex);
-
-    // 10.8.5 - Vol 3 US 057
-    // System software desiring to perform directed EOIs for level - triggered interrupts should set bit 12 of the Spurious
-    // Interrupt Vector Register and follow each the EOI to the local xAPIC for a level triggered interrupt with a directed
-    // EOI to the I / O APIC generating the interrupt(this is done by writing to the I / O APIC�s EOI register).
 }
 
 static
@@ -435,12 +412,8 @@ _IomuSetupPit(
 
     status = STATUS_SUCCESS;
     memzero(&ioInterrupt, sizeof(IO_INTERRUPT));
-
-    // setup PIT timer
     initialPitCount = PitSetTimer(TimerPeriodUs, TRUE);
     LOGL("Initial PIT timer count is 0x%x\n", initialPitCount );
-
-    // install ISR
     ioInterrupt.Type = IoInterruptTypeLegacy;
     ioInterrupt.Irql = IrqlClockLevel;
     ioInterrupt.ServiceRoutine = _IomuSystemTickInterrupt;
@@ -588,7 +561,6 @@ IomuGetDriverByName(
 
         if (0 == strcmp(pDriver->DriverName, DriverName))
         {
-            // found driver
             return pDriver;
         }
     }
@@ -644,10 +616,8 @@ IomuGetDevicesByType(
     {
         if (1 == i)
         {
-            // second iteration
             if (0 == count)
             {
-                // nothing to do, no devices by type found
                 break;
             }
 
@@ -673,15 +643,12 @@ IomuGetDevicesByType(
 
                 if (DeviceType == pDeviceObject->DeviceType)
                 {
-                    // found device type we're looking for
                     if (0 == i)
                     {
-                        // on the first iteration we count
                         count = count + 1;
                     }
                     else
                     {
-                        // on the second iteration we add to our allocated array
                         pFoundDevices[indexInArray] = pDeviceObject;
                         indexInArray = indexInArray + 1;
                     }
@@ -1258,14 +1225,10 @@ _IomuInitializeSwapFile(
     {
         PVPB pVpb = CONTAINING_RECORD(pListEntry, VPB, NextVpb);
         char swapFilePath[4];
-
-        // if the FS is not mounted => we do not recognize it
         if (!pVpb->Flags.Mounted)
         {
             continue;
         }
-
-        // we only care about swap partitions
         if (!pVpb->Flags.SwapSpace)
         {
             continue;

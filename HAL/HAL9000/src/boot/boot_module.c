@@ -109,11 +109,6 @@ BootModulesInit(
             if (!SUCCEEDED(status))
             {
                 LOG_WARNING("_MapSingleModule failed with status 0x%x\n", status);
-
-                // This component (boot_module.c) doesn't know which modules are essential and which are not
-                // so we do our best effort to map as many modules as possible even if some fail
-                // Some component higher than us in the hierarchy will decide which components are mandatory and which
-                // are not
                 status = STATUS_SUCCESS;
                 continue;
             }
@@ -217,13 +212,10 @@ _MapSingleModule(
 
     __try
     {
-        // The string field may be 0 if there is no string associated with the module.
+       
         if (BootModule->Name != 0)
         {
             LOG("Mapping module %s\n", BootModule->Name);
-
-            // The string field provides an arbitrary string to be associated with that particular boot module;
-            // it is a zero-terminated ASCII string
             modNameLen = strlen_s(BootModule->Name, BOOT_MODULE_MAX_NAME_LEN);
             ASSERT(modNameLen != INVALID_STRING_SIZE);
 

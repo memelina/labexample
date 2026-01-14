@@ -14,9 +14,6 @@ typedef enum _VMM_RESERVATION_STATE
     VmmReservationStateLast     = 0x2,
 } VMM_RESERVATION_STATE;
 
-// A reservation is allocated each time a process reserves an area of
-// virtual memory. The commit bitmap is used to distinguish between the
-// reserved memory and the committed memory.
 typedef struct _VMM_RESERVATION
 {
     // DO NOT CHANGE THE NAMES OF THESE FIELDS
@@ -277,7 +274,6 @@ _VmFindReservation(
     {
         if (VmmReservationStateFree == pCurrentReservation->State)
         {
-            // skip free entries
             continue;
         }
 
@@ -431,11 +427,6 @@ _VmChangeVaReservationState(
     case VMM_ALLOC_TYPE_RESERVE:
         pReservation = _VmFindFirstFreeReservation(ReservationSpace);
         ASSERT( NULL != pReservation );
-
-        // _VmChangeVaReservationState is called with the lock taken exclusively and no function to release
-        // the lock is called
-        // warning C26110: Caller failing to hold lock 'm_vmmData.ReservationLock' before calling function
-        // '_VmInitializeReservation'
 MSVC_WARNING_SUPPRESS(26110)
         _VmInitializeReservation(ReservationSpace,
                                 Address,
@@ -461,10 +452,6 @@ MSVC_WARNING_SUPPRESS(26110)
             return STATUS_MEMORY_CONFLICTING_CACHEABILITY;
         }
 
-        // _VmChangeVaReservationState is called with the lock taken exclusively and no function to release
-        // the lock is called
-        // warning C26110: Caller failing to hold lock 'm_vmmData.ReservationLock' before calling function
-        // '_VmCommitReservation'
 MSVC_WARNING_SUPPRESS(26110)
         _VmCommitReservation(Address,
                              Size,
@@ -507,8 +494,6 @@ _VmFindFirstFreeReservation(
         if (VmmReservationStateLast == pCurrentReservation->State)
         {
             pCurrentReservation->State = VmmReservationStateFree;
-
-            // set the next reservation as the last one
             (pCurrentReservation + 1)->State = VmmReservationStateLast;
 
             pResult = pCurrentReservation;
@@ -544,7 +529,6 @@ _VmUninitializeReservation(
     {
         STATUS status;
 
-        // this is a memory mapped file
         status = IoCloseFile(VmmReservation->BackingFile);
         if (!SUCCEEDED(status))
         {
@@ -555,7 +539,6 @@ _VmUninitializeReservation(
     }
 }
 
-/// REQUIRES_EXCL_LOCK(m_vmmData.ReservationLock)
 static
 void
 _VmCommitReservation(
@@ -581,7 +564,6 @@ _VmCommitReservation(
     BitmapSetBits(&VmmReservation->CommitBitmap, (DWORD) startIndex, (DWORD) noOfPages );
 }
 
-/// REQUIRES_EXCL_LOCK(m_vmmData.ReservationLock)
 static
 void
 _VmDecommitReservation(
@@ -607,7 +589,6 @@ _VmDecommitReservation(
     BitmapClearBits(&VmmReservation->CommitBitmap, (DWORD)startIndex, (DWORD)noOfPages);
 }
 
-/// REQUIRES_SHARED_LOCK(m_vmmData.ReservationLock)
 static
 BOOLEAN
 _VmIsVaCommited(
@@ -671,25 +652,14 @@ VmReservationCanAddressBeAccessed(
 
     __try
     {
-        // m_vmmData.ReservationList needs to be accessed with the lock taken only when actually
-        // accessing the elements of the array
-        // warning C26130: Missing annotation _Requires_lock_held_(m_vmmData.ReservationLock) or _No_competing_thread_
-        // at function 'VmmSolvePageFault'.Otherwise it could be a race condition.Variable 'm_vmmData.ReservationList'
-        // should be protected by lock 'm_vmmData.ReservationLock'
+    
 MSVC_WARNING_SUPPRESS(26130)
         if (CHECK_BOUNDS(FaultingAddress, 1, ReservationSpace->ReservationList, ReservationSpace->ReservedAreaSize))
         {
             LOG_TRACE_VMM("Faulting address 0x%X is in reservation area!\n", FaultingAddress);
-
-            // Check that the CPU is knowing what it's doing when accessing the reservation metadata
-            // We wouldn't want to receive a #PF in this area due to a corruption or due to a bad system architecture
             if (NULL == pCpu || pCpu->VmmMemoryAccess)
             {
-                // Also, definitely we don't want to execute code from here, so just drop it
                 bSolvedPageFault = !IsBooleanFlagOn(RightsRequested, PAGE_RIGHTS_EXECUTE);
-
-                // the pageRights variable is not actually used in case we can't solve the page fault, but still, for
-                // future compatibility it will be set to 0 in case we can't solve the #PF
                 pageRights = bSolvedPageFault ? PAGE_RIGHTS_READWRITE : 0;
                 __leave;
             }
@@ -698,8 +668,6 @@ MSVC_WARNING_SUPPRESS(26130)
         {
             PVMM_RESERVATION pReservation;
             BOOLEAN bIsVaCommited;
-
-            // another memory access
             RwSpinlockAcquireShared(&ReservationSpace->ReservationLock, &dummyState);
             reservationLockHeld = TRUE;
 
@@ -723,10 +691,6 @@ MSVC_WARNING_SUPPRESS(26130)
             {
                 fileOffset = AlignAddressLower(PtrDiff(FaultingAddress, pReservation->StartVa), PAGE_SIZE);
             }
-
-            // to solve the page fault we must have the VA already committed
-            // and the page rights which were requested must be included in the
-            // reservation rights
             bSolvedPageFault = bIsVaCommited && (IsBooleanFlagOn(pageRights, RightsRequested));
 
             __leave;
@@ -736,8 +700,6 @@ MSVC_WARNING_SUPPRESS(26130)
     {
         if (reservationLockHeld)
         {
-            // This function checks at the beginning that it was called with the interrupts disabled,
-            // when we release the lock they will remain that way
             RwSpinlockReleaseShared(&ReservationSpace->ReservationLock, INTR_OFF);
             reservationLockHeld = FALSE;
         }
@@ -784,8 +746,7 @@ VmReservationSpaceAllocRegion(
 
     if (NULL != BaseAddress)
     {
-        // if we received BaseAddress as input we need
-        // to align the address
+ 
         pBaseAddress = (PVOID)AlignAddressLower(BaseAddress, PAGE_SIZE);
         alignedSize = AlignAddressUpper(Size + PtrDiff(BaseAddress, pBaseAddress), PAGE_SIZE);
 
@@ -798,9 +759,6 @@ VmReservationSpaceAllocRegion(
     }
     else
     {
-        // if we're generating the virtual address =>
-        // we can make sure it is aligned and we only
-        // need to align the size
         alignedSize = AlignAddressUpper(Size, PAGE_SIZE);
         pBaseAddress = VmReservationSpaceDetermineNextFreeVirtualAddress(ReservationSpace, alignedSize);
     }
@@ -832,12 +790,10 @@ VmReservationSpaceAllocRegion(
                 __leave;
             }
         }
-        // these 2 are independent of each other and can be both active
-        // so no if else
+ 
 
         if (IsBooleanFlagOn(AllocType, VMM_ALLOC_TYPE_COMMIT))
         {
-            // commit area
             status = _VmChangeVaReservationState(ReservationSpace,
                                                  pBaseAddress,
                                                  alignedSize,
@@ -932,18 +888,12 @@ VmReservationSpaceFreeRegion(
         RwSpinlockReleaseExclusive(&ReservationSpace->ReservationLock, oldState);
         lockHeld = FALSE;
 
-        // we will want to ummap this memory
         alignedAddress = reservationCopy.StartVa;
         alignedSize = reservationCopy.Size;
-
-        // _VmUninitializeReservation actually acts on a copy
-        // of the reservation, this is so that we can call the function
-        // without holding the reservation lock
         _VmUninitializeReservation(&reservationCopy);
     }
     else if (IsBooleanFlagOn(FreeType, VMM_FREE_TYPE_DECOMMIT))
     {
-        // de-commit memory
         alignedAddress = (PVOID)AlignAddressLower(Address, PAGE_SIZE);
         alignedSize = AlignAddressUpper(Size + ((PBYTE)Address - (PBYTE)alignedAddress), PAGE_SIZE);
 
@@ -997,13 +947,7 @@ VmReservationReturnRightsForAddress(
         }
 
         *Rights = pReservation->PageRights;
-
-        // Start with the assumption that the reservation is fully committed
         bFullyCommited = TRUE;
-
-        /// TODO: This could be greatly optimized by both improving the bitmap implementation
-        /// or by checking the offset directly from here without calling the function
-        /// the function call implies an avoidable pointer subtraction and integer division
         for (QWORD i = 0; i < Size; i += PAGE_SIZE)
         {
             if (!_VmIsVaCommited(pReservation, PtrOffset(Address,i)))

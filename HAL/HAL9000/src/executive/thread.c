@@ -10,10 +10,12 @@
 #include "isr.h"
 #include "gdtmu.h"
 #include "pe_exports.h"
+#include "page_access_tracker.h"
 #include "cal_annotate.h"
 #include "cal_atomic.h"
 #include "cal_assembly.h"
 #include "cal_seh.h"
+#include "rtc.h"
 
 #define TID_INCREMENT               4
 
@@ -37,6 +39,9 @@ typedef struct _THREAD_SYSTEM_DATA
     // DO NOT CHANGE THE NAME OF THIS FIELD
     _Guarded_by_(AllThreadsLock)
     LIST_ENTRY          AllThreadsList;
+
+    _Guarded_by_(AllThreadsLock)
+    LIST_ENTRY          CreationTimeOrderedList;
 
     LOCK                ReadyThreadsLock;
 
@@ -132,6 +137,20 @@ _ThreadDereference(
 static FUNC_FreeFunction            _ThreadDestroy;
 
 static
+void
+_ThreadUpdateAncestorDescendantCounts(
+    IN      PTHREAD                 ParentThread,
+    IN      BOOLEAN                 Increment
+    );
+
+static
+void
+_ThreadLogDescendantCountChanges(
+    IN      PTHREAD                 ParentThread,
+    IN      TID                     NewThreadId
+    );
+
+static
 MS_ABI
 void
 _ThreadKernelFunction(
@@ -140,6 +159,52 @@ _ThreadKernelFunction(
     );
 
 static FUNC_ThreadStart     _IdleThread;
+
+static
+void
+_ThreadUpdateAncestorDescendantCounts(
+    IN      PTHREAD                 ParentThread,
+    IN      BOOLEAN                 Increment
+    )
+{
+    PTHREAD pCurrent = ParentThread;
+
+    ASSERT(NULL != ParentThread);
+    while (NULL != pCurrent)
+    {
+        if (Increment)
+        {
+            pCurrent->DescendantCount++;
+        }
+        else
+        {
+            if (pCurrent->DescendantCount > 0)
+            {
+                pCurrent->DescendantCount--;
+            }
+        }
+        pCurrent = pCurrent->ParentThread;
+    }
+}
+
+static
+void
+_ThreadLogDescendantCountChanges(
+    IN      PTHREAD                 ParentThread,
+    IN      TID                     NewThreadId
+    )
+{
+    PTHREAD pCurrent = ParentThread;
+
+    ASSERT(NULL != ParentThread);
+
+    Log(LogLevelInfo, "As a result of [tid = 0x%x] creation:\n", NewThreadId);
+    while (NULL != pCurrent)
+    {
+        Log(LogLevelInfo, "[tid = 0x%x] now has %u descendents.\n", pCurrent->Id, pCurrent->DescendantCount);
+        pCurrent = pCurrent->ParentThread;
+    }
+}
 
 void
 _No_competing_thread_
@@ -152,6 +217,8 @@ ThreadSystemPreinit(
     InitializeListHead(&m_threadSystemData.AllThreadsList);
     LockInit(&m_threadSystemData.AllThreadsLock);
     LockSetName(&m_threadSystemData.AllThreadsLock, "AllThreads");
+
+    InitializeListHead(&m_threadSystemData.CreationTimeOrderedList);
 
     InitializeListHead(&m_threadSystemData.ReadyThreadsList);
     LockInit(&m_threadSystemData.ReadyThreadsLock);
@@ -206,10 +273,6 @@ ThreadSystemInitMainForCurrentCPU(
 
     pThread->State = ThreadStateRunning;
     SetCurrentThread(pThread);
-
-    // In case of the main thread of the BSP the process will be NULL so we need to handle that case
-    // When the system process will be initialized it will insert into its thread list the current thread (which will
-    // be the main thread of the BSP)
     if (pProcess != NULL)
     {
         ProcessInsertThreadInList(pProcess, pThread);
@@ -251,7 +314,6 @@ ThreadSystemInitIdleForCurrentCPU(
 
     snprintf(idleThreadName, MAX_PATH, "%s-%02x", "idle", pCpu->ApicId);
 
-    // create idle thread
     status = ThreadCreate(idleThreadName,
                           ThreadPriorityDefault,
                           _IdleThread,
@@ -269,13 +331,9 @@ ThreadSystemInitIdleForCurrentCPU(
     idleThread = NULL;
 
     LOGPL("About to enable interrupts\n");
-
-    // lets enable some interrupts :)
     CpuIntrEnable();
 
     LOGPL("Interrupts enabled :)\n");
-
-    // wait for idle thread
     LOG_TRACE_THREAD("Waiting for idle thread signal\n");
     ExEventWaitForSignal(&idleStarted);
     LOG_TRACE_THREAD("Received idle thread signal\n");
@@ -358,10 +416,9 @@ ThreadCreateEx(
         LOG_FUNC_ERROR("_ThreadInit", status);
         return status;
     }
+    pThread->ParentThread = GetCurrentThread();
 
     ProcessInsertThreadInList(Process, pThread);
-
-    // the reference must be done outside _ThreadInit
     _ThreadReference(pThread);
 
     PVOID entryAddress;
@@ -369,7 +426,6 @@ ThreadCreateEx(
 
     if (!Process->PagingData->Data.KernelSpace)
     {
-        // Create user-mode stack
         pThread->UserStack = MmuAllocStack(STACK_DEFAULT_SIZE,
                                            TRUE,
                                            FALSE,
@@ -382,12 +438,8 @@ ThreadCreateEx(
         }
 
         bProcessIniialThread = (Function == entryAddress);
-
-        // We are the first thread => we must pass the argc and argv parameters
-        // and the whole command line which spawned the process
         if (bProcessIniialThread)
         {
-            // It's one because we already incremented it when we called ProcessInsertThreadInList earlier
             ASSERT(Process->NumberOfThreads == 1);
 
             status = _ThreadSetupMainThreadUserStack(pThread->UserStack,
@@ -410,9 +462,7 @@ ThreadCreateEx(
     }
     else
     {
-        // Kernel mode
-
-        // warning C4152: nonstandard extension, function/data pointer conversion in expression
+       
 MSVC_WARNING_SUPPRESS(4152)
         pStartFunction = _ThreadKernelFunction;
 
@@ -434,13 +484,16 @@ MSVC_WARNING_SUPPRESS(4152)
     if (NULL == pCpu->ThreadData.IdleThread)
     {
         pThread->State = ThreadStateReady;
-
-        // this is the IDLE thread creation
         pCpu->ThreadData.IdleThread = pThread;
     }
     else
     {
         ThreadUnblock(pThread);
+    }
+    if (NULL != pThread->ParentThread)
+    {
+        _ThreadUpdateAncestorDescendantCounts(pThread->ParentThread, TRUE);
+        _ThreadLogDescendantCountChanges(pThread->ParentThread, pThread->Id);
     }
 
     *Thread = pThread;
@@ -455,6 +508,9 @@ ThreadTick(
 {
     PPCPU pCpu = GetCurrentPcpu();
     PTHREAD pThread = GetCurrentThread();
+    PPROCESS pProcess;
+    static QWORD lastLogTick = 0;
+    QWORD currentTick;
 
     ASSERT( INTR_OFF == CpuIntrGetState());
     ASSERT( NULL != pCpu);
@@ -474,6 +530,15 @@ ThreadTick(
     {
         LOG_TRACE_THREAD("Will yield on return\n");
         pCpu->ThreadData.YieldOnInterruptReturn = TRUE;
+    }
+
+    pProcess = GetCurrentThread()->Process;
+    if (pProcess != NULL && pProcess->PageAccessTracker != NULL) {
+        currentTick = RtcGetTickCount();
+        if (currentTick - lastLogTick > 1000000) {
+            PageAccessTrackerLogAndReset(pProcess->PageAccessTracker);
+            lastLogTick = currentTick;
+        }
     }
 }
 
@@ -647,8 +712,6 @@ ThreadTerminate(
     )
 {
     ASSERT( NULL != Thread );
-
-    // it's not a problem if the thread already finished
     AtomicOr32(&Thread->Flags, THREAD_FLAG_FORCE_TERMINATE_PENDING );
 }
 
@@ -828,8 +891,13 @@ _ThreadInit(
         LockInit(&pThread->BlockLock);
         LockSetName(&pThread->BlockLock, "ThrBlock");
 
+       
+        pThread->CreationTime = RtcGetTickCount();
+
         LockAcquire(&m_threadSystemData.AllThreadsLock, &oldIntrState);
         InsertTailList(&m_threadSystemData.AllThreadsList, &pThread->AllList);
+        InsertTailList(&m_threadSystemData.CreationTimeOrderedList, &pThread->CreationTimeList);
+        
         LockRelease(&m_threadSystemData.AllThreadsLock, oldIntrState);
     }
     __finally
@@ -899,13 +967,9 @@ _ThreadSetupInitialState(
     status = STATUS_SUCCESS;
 
     pStack = (PVOID*) Thread->Stack;
-
-    // The kernel function has to have a shadow space and a dummy RA
     pStack = pStack - ( 4 + 1 );
 
     pStack = (PVOID*) PtrDiff(pStack, sizeof(INTERRUPT_STACK));
-
-    // setup pseudo-interrupt stack
     pIst = (PINTERRUPT_STACK) pStack;
 
     pIst->Rip = (QWORD) StartFunction;
@@ -928,7 +992,7 @@ _ThreadSetupInitialState(
 
     pStack = pStack - 1;
 
-    // warning C4054: 'type cast': from function pointer 'void (CDECL *)(const PFUNC_ThreadStart,const PVOID)' to data pointer 'PVOID'
+   
 MSVC_WARNING_SUPPRESS(4054)
     *pStack = (PVOID) ThreadStart;
 
@@ -978,11 +1042,24 @@ _ThreadSetupMainThreadUserStack(
     IN      PPROCESS            Process
     )
 {
+    PQWORD pStack;
+    char** ppArgArray;
+    QWORD i;
+
     ASSERT(InitialStack != NULL);
     ASSERT(ResultingStack != NULL);
     ASSERT(Process != NULL);
 
-    *ResultingStack = (PVOID) PtrDiff(InitialStack, SHADOW_STACK_SIZE + sizeof(PVOID));
+    pStack = (PQWORD) InitialStack;
+    ppArgArray = (char**) pStack;
+
+    for (i = 0; i < Process->NumberOfArguments; i++)
+    {
+        ppArgArray[i] = Process->FullCommandLine;
+    }
+
+    *ResultingStack = (PVOID) PtrDiff(InitialStack, 
+                                       (Process->NumberOfArguments * sizeof(PVOID)) + SHADOW_STACK_SIZE);
 
     return STATUS_SUCCESS;
 }
@@ -993,6 +1070,7 @@ static
 void
 _ThreadSchedule(
     void
+
     )
 {
     PTHREAD pCurrentThread;
@@ -1006,16 +1084,10 @@ _ThreadSchedule(
     ASSERT( NULL != pCurrentThread );
 
     pCpu = GetCurrentPcpu();
-
-    // save previous thread
     pCpu->ThreadData.PreviousThread = pCurrentThread;
-
-    // get next thread
     pNextThread = _ThreadGetReadyThread();
     ASSERT( NULL != pNextThread );
 
-    // if current differs from next
-    // => schedule next
     if (pNextThread != pCurrentThread)
     {
         LOG_TRACE_THREAD("Before ThreadSwitch\n");
@@ -1027,9 +1099,6 @@ _ThreadSchedule(
             MmuChangeProcessSpace(pNextThread->Process);
         }
 
-        // Before any thread is scheduled it executes this function, thus if we set the current
-        // thread to be the next one it will be fine - there is no possibility of interrupts
-        // appearing to cause inconsistencies
         pCurrentThread->UninterruptedTicks = 0;
 
         pNextThread->State = ThreadStateRunning;
@@ -1042,11 +1111,6 @@ _ThreadSchedule(
         LOG_TRACE_THREAD("After ThreadSwitch\n");
         LOG_TRACE_THREAD("Current: %s\n", pCurrentThread->Name);
 
-        // We cannot log the name of the 'next thread', i.e. the thread which formerly preempted
-        // this one because a long time may have passed since then and it may have been destroyed
-
-        // The previous thread may also have been destroyed after it was de-scheduled, we have
-        // to be careful before logging its name
         if (pCpu->ThreadData.PreviousThread != NULL)
         {
             LOG_TRACE_THREAD("Prev thread: %s\n", pCpu->ThreadData.PreviousThread->Name);
@@ -1081,10 +1145,6 @@ ThreadCleanupPostSchedule(
     {
         if (LockIsOwner(&prevThread->BlockLock))
         {
-            // Unfortunately, we cannot use the inverse condition because it is not always
-            // true, i.e. if the previous thread is the idle thread it's not 100% sure that
-            // it was previously holding the block hold, it may have been preempted before
-            // acquiring it.
             ASSERT(prevThread->State == ThreadStateBlocked
                    || prevThread == GetCurrentPcpu()->ThreadData.IdleThread);
 
@@ -1096,8 +1156,6 @@ ThreadCleanupPostSchedule(
         else if (prevThread->State == ThreadStateDying)
         {
             LOG_TRACE_THREAD("Will dereference thread: [%s]\n", prevThread->Name);
-
-            // dereference thread
             _ThreadDereference(prevThread);
             GetCurrentPcpu()->ThreadData.PreviousThread = NULL;
         }
@@ -1119,7 +1177,6 @@ STATUS
     pEvent = (PEX_EVENT) Context;
     ExEventSignal(pEvent);
 
-    // warning C4127: conditional expression is constant
 MSVC_WARNING_SUPPRESS(4127)
     while (TRUE)
     {
@@ -1163,10 +1220,6 @@ _ThreadGetReadyThread(
         ASSERT( pNextThread->State == ThreadStateReady );
         bIdleScheduled = FALSE;
     }
-
-    // maybe we shouldn't update idle time each time a thread is scheduled
-    // maybe it is enough only every x times
-    // or maybe we can update time only on RTC updates
     CoreUpdateIdleTime(bIdleScheduled);
 
     return pNextThread;
@@ -1221,16 +1274,20 @@ _ThreadDestroy(
     ASSERT(NULL != pThread);
     ASSERT(NULL == Context);
 
+    if (NULL != pThread->ParentThread)
+    {
+        _ThreadUpdateAncestorDescendantCounts(pThread->ParentThread, FALSE);
+    }
+
     LockAcquire(&m_threadSystemData.AllThreadsLock, &oldState);
     RemoveEntryList(&pThread->AllList);
+    RemoveEntryList(&pThread->CreationTimeList);
     LockRelease(&m_threadSystemData.AllThreadsLock, oldState);
 
-    // This must be done before removing the thread from the process list, else
-    // this may be the last thread and the process VAS will be freed by the time
-    // ProcessRemoveThreadFromList - this function also dereferences the process
+
     if (NULL != pThread->UserStack)
     {
-        // Free UM stack
+      
         MmuFreeStack(pThread->UserStack, pThread->Process);
         pThread->UserStack = NULL;
     }
@@ -1248,8 +1305,7 @@ _ThreadDestroy(
 
     if (NULL != pThread->Stack)
     {
-        // This is the kernel mode stack
-        // It does not 'belong' to any process => pass NULL
+    
         MmuFreeStack(pThread->Stack, NULL);
         pThread->Stack = NULL;
     }
@@ -1276,4 +1332,38 @@ _ThreadKernelFunction(
 
     ThreadExit(exitStatus);
     NOT_REACHED;
+}
+
+QWORD
+ThreadGetNumberOfThreadsInInterval(
+    IN      QWORD               StartCreateTime,
+    IN      QWORD               EndCreateTime
+)
+{
+    QWORD count;
+    PLIST_ENTRY pEntry;
+    PTHREAD pThread;
+    INTR_STATE oldState;
+
+    count = 0;
+    LockAcquire(&m_threadSystemData.AllThreadsLock, &oldState);
+
+    __try
+    {
+        for (pEntry = m_threadSystemData.AllThreadsList.Flink;
+             pEntry != &m_threadSystemData.AllThreadsList;
+             pEntry = pEntry->Flink)
+        {
+            pThread = CONTAINING_RECORD(pEntry, THREAD, AllList);
+            if (pThread->CreationTime >= StartCreateTime && pThread->CreationTime <= EndCreateTime) {
+                count++;
+            }
+        }
+    }
+    __finally
+    {
+        LockRelease(&m_threadSystemData.AllThreadsLock, oldState);
+    }
+
+    return count;
 }

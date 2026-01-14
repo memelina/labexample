@@ -9,11 +9,7 @@
 #include "cal_annotate.h"
 
 WARNING_PUSH
-
-// warning C4212: nonstandard extension used: function declaration used ellipsis
 MSVC_WARNING_DISABLE(4212)
-
-// warning C4029: declared formal parameter list different from definition
 MSVC_WARNING_DISABLE(4029)
 
 void

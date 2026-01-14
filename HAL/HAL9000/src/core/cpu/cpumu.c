@@ -113,15 +113,6 @@ _CpuMuCollectExtendedInformation(
     }
 }
 
-// this has nothing to do with the thread system, it is a `hack` used to
-// have the same consistency through GetCurrentThread() calls since
-// `CpuMuPreInit` was called until the first thread is setup on the CPU in
-// `ThreadSystemInitMainForCurrentCPU`
-// This DUMMY_THREAD will be the thread of both the DUMMY_CPU and the real CPU until
-// the threading system is set up
-
-// PS: next year we might want to create a real `THREAD_HEADER` structure in `thread_internal.h` to have a cleaner solution
-// However, as not to confuse people by updating the `THREAD` structure after the semester has started this is the current solution
 typedef struct _DUMMY_THREAD
 {
     REF_COUNT               RefCnt;
@@ -131,8 +122,6 @@ typedef struct _DUMMY_THREAD
 static_assert(sizeof(DUMMY_THREAD) == FIELD_OFFSET(THREAD, Id) && FIELD_OFFSET(DUMMY_THREAD, Self) == FIELD_OFFSET(THREAD, Self),
     "Safety measure, if someone modified the THREAD structure we may need to modify this DUMMY_THREAD as well");
 
-// mark .Self as NULL such that GetCurrentThread will return always NULL until we setup the first real thread later in the boot
-// set up both for dummy CPU and for the real CPU structure until threading system is initialized
 static DUMMY_THREAD __dummySelfThread = { .Self = NULL };
 
 void
@@ -143,19 +132,9 @@ CpuMuPreinit(
     static PCPU* __dummySelfCpu = NULL;
 
     memzero(&m_cpuMuData, sizeof(CPUMU_DATA));
-
-    // Basic information
     _CpuMuCollectBasicInformation();
-
-    // Extended information
     _CpuMuCollectExtendedInformation();
-
-    // We cannot have the current CPU NULL because we always dereference the first field
-    //  => use static dummy PCPU which has the first field NULL
     SetCurrentPcpu(&__dummySelfCpu);
-
-    // we're not using the SetCurrentThread macro because it will
-    // try to dereference the PCPU pointer
     AsmWriteMsr(IA32_FS_BASE_MSR, (QWORD) &__dummySelfThread);
 }
 
@@ -199,7 +178,7 @@ CpuMuSetMonitorFilterSize(
 {
     if (!m_cpuMuData.FeatureInformation.ecx.MONITOR)
     {
-        // no monitor available
+
         return STATUS_CPU_MONITOR_NOT_SUPPORTED;
     }
 
@@ -342,15 +321,9 @@ CpuMuInitCpu(
     LOG_FUNC_START;
 
     status = STATUS_SUCCESS;
-
-    // load task register
     __ltr(PhysicalCpu->TrSelector);
-
-    // write CPU structure to GS
     SetCurrentPcpu(PhysicalCpu);
     SetCurrentThread((PTHREAD)&__dummySelfThread);
-
-    // we assume we haven't used more than 1 PAGE of our stack
     if (ChangeStack)
     {
         LOGPL("Will change to stack: 0x%X\n", PhysicalCpu->StackTop );
@@ -367,16 +340,12 @@ CpuMuInitCpu(
     }
 
     SyscallCpuInit();
-
-    // create thread
     status = ThreadSystemInitMainForCurrentCPU();
     if (!SUCCEEDED(status))
     {
         LOG_FUNC_ERROR("ThreadSystemInitForCurrentCPU", status);
         return status;
     }
-
-    // notify SMP module that the CPU has woken up
     SmpNotifyCpuWakeup();
 
     LOG_FUNC_END;
@@ -393,16 +362,7 @@ CpuMuChangeStack(
     PVOID oldStackBase = (PVOID)AlignAddressUpper(IntrinAddressOfReturnAddress, PAGE_SIZE);
 
     ASSERT( NULL != NewStack );
-
-    // function needs to be written in assembly, else we cannot know how much
-    // we need to copy for the local variables
     __changeStack(oldStackBase, NewStack);
-
-    // if GS is enabled we need to update the cookies on the stack because the value placed
-    // on the stack is the result __security_cookie ^ RSP at the moment the cookie is placed
-    // because we changed our RSP when we will check the value on the stack
-    // __security_cookie ^ OldRSP ^ NewRSP != __security_cookie => we will have a spurious
-    // cookie corruption
     GSNotifyStackChange(oldStackBase, NewStack, PAGE_SIZE);
 }
 
@@ -434,38 +394,18 @@ _CpuValidateCurrentCpu(
     QWORD eferMsr;
     QWORD ia32PatValues;
 
-    // read CRs
+    
     cr0 = AsmReadCr0();
     cr4 = AsmReadCr4();
     cr8 = AsmReadCr8();
-
-    // read MSRs
     eferMsr = AsmReadMsr(IA32_EFER);
     ia32PatValues = AsmReadMsr(IA32_PAT);
-
-    // Step 1. check control registers
-
-    // check for protection and paging
     ASSERT(IsBooleanFlagOn(cr0, CR0_PG | CR0_PE));
-
-    // check for write protect
     ASSERT(IsBooleanFlagOn(cr0, CR0_WP));
-
-    // make sure caching is enabled
     ASSERT(!IsFlagOn(cr0, CR0_CD | CR0_NW));
-
-    // how did we get into IA32-e without enabling PAE?
     ASSERT(IsBooleanFlagOn(cr4, CR4_PAE));
-
-    // we are not using hardware priorities
     ASSERT(0 == cr8);
-
-    // Step 2. check MSRs
-
-    // make sure we're in 64 bit
     ASSERT(IsBooleanFlagOn(eferMsr, IA32_EFER_LME | IA32_EFER_LMA));
-
-    // make sure we're using the NX feature
     ASSERT(IsBooleanFlagOn(eferMsr, IA32_EFER_NXE));
 
     ASSERT(IA32_EXPECTED_PAT_VALUES == ia32PatValues);
@@ -476,7 +416,7 @@ CpuGetCurrent(
     void
     )
 {
-    // warning C4306: 'type cast': conversion from 'BYTE' to 'PVOID' of greater size
+
 MSVC_WARNING_SUPPRESS(4306)
     return (PVOID) ( CURRENT_CPU_MASK | CpuGetApicId());
 }

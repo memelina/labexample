@@ -7,21 +7,10 @@
 
 typedef enum _THREAD_STATE
 {
-    // currently executing on a CPU
+  
     ThreadStateRunning,
-
-    // in ready list, i.e. it is ready to be executed
-    // when it will be scheduled
     ThreadStateReady,
-
-    // it is waiting for a resource (mutex, ex event, ex timer)
-    // and cannot be scheduled until it is unblocked by another
-    // thread
     ThreadStateBlocked,
-
-    // the thread has already executed its last quanta - it will
-    // be destroyed before the next thread in the ready list resumes
-    // execution
     ThreadStateDying,
     ThreadStateReserved = ThreadStateDying + 1
 } THREAD_STATE;
@@ -40,56 +29,29 @@ typedef struct _THREAD
 
     TID                     Id;
     char*                   Name;
-
-    // Currently the thread priority is not used for anything
     THREAD_PRIORITY         Priority;
     THREAD_STATE            State;
-
-    // valid only if State == ThreadStateTerminated
     STATUS                  ExitStatus;
     EX_EVENT                TerminationEvt;
 
     volatile THREAD_FLAGS   Flags;
-
-    // Lock which ensures there are no race conditions between a thread that
-    // blocks and a thread on another CPU which wants to unblock it
     LOCK                    BlockLock;
-
-    // List of all the threads in the system (including those blocked or dying)
-    // DO NOT CHANGE THE NAME OF THIS FIELD
     LIST_ENTRY              AllList;
-
-    // List of the threads ready to run
     LIST_ENTRY              ReadyList;
-
-    // List of the threads in the same process
     LIST_ENTRY              ProcessList;
 
-    // Incremented on each clock tick for the running thread
+    
+    LIST_ENTRY              CreationTimeList;
     QWORD                   TickCountCompleted;
-
-    // Counts the number of ticks the thread has currently run without being
-    // de-scheduled, i.e. if the thread yields the CPU to another thread the
-    // count will be reset to 0, else if the thread yields, but it will
-    // scheduled again the value will be incremented.
     QWORD                   UninterruptedTicks;
-
-    // Incremented if the thread yields the CPU before the clock
-    // ticks, i.e. by yielding or by blocking
     QWORD                   TickCountEarly;
-
-    // The highest valid address for the kernel stack (its initial value)
     PVOID                   InitialStackBase;
-
-    // The size of the kernel stack
     DWORD                   StackSize;
-
-    // The current kernel stack pointer (it gets updated on each thread switch,
-    // its used when resuming thread execution)
     PVOID                   Stack;
-
-    // MUST be non-NULL for all threads which belong to user-mode processes
     PVOID                   UserStack;
+    QWORD                   CreationTime;
+    struct _THREAD*         ParentThread;
+    DWORD                   DescendantCount;
 
     struct _PROCESS*        Process;
 } THREAD, *PTHREAD;
@@ -296,4 +258,10 @@ SetCurrentThread(
 void
 ThreadSetPriority(
     IN      THREAD_PRIORITY     NewPriority
+    );
+
+QWORD
+ThreadGetNumberOfThreadsInInterval(
+    IN      QWORD               StartCreateTime,
+    IN      QWORD               EndCreateTime
     );

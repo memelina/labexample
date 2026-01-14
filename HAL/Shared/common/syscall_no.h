@@ -28,5 +28,9 @@ typedef enum _SYSCALL_ID
     SyscallIdFileRead,
     SyscallIdFileWrite,
 
-    SyscallIdReserved = SyscallIdFileWrite + 1
+    SyscallIdGetNumberOfThreadsInInterval,
+
+    SyscallIdSwapOut,
+
+    SyscallIdReserved = SyscallIdSwapOut + 1
 } SYSCALL_ID;

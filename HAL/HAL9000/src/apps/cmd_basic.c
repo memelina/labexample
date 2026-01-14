@@ -28,8 +28,6 @@ CmdPrintVolumeInformation(
 }
 
 WARNING_PUSH
-
-// warning C4717: '_CmdInfiniteRecursion': recursive on all control paths, function will cause runtime stack overflow
 MSVC_WARNING_DISABLE(4717)
 GNU_WARNING_IGNORE("-Winfinite-recursion")
 

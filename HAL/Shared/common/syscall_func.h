@@ -306,3 +306,25 @@ SyscallFileWrite(
     IN  QWORD                       BytesToWrite,
     OUT QWORD*                      BytesWritten
     );
+
+// SyscallIdGetNumberOfThreadsInInterval
+//******************************************************************************
+// Function:     SyscallGetNumberOfThreadsInInterval
+// Description:  Retrieves the number of threads created in the
+//               [StartCreateTime, EndCreateTime] interval.
+// Returns:      STATUS
+// Parameter:    IN QWORD StartCreateTime - Start of time interval in microseconds
+// Parameter:    IN QWORD EndCreateTime - End of time interval in microseconds
+// Parameter:    OUT QWORD* NumberOfThreads - Number of threads in the interval
+//******************************************************************************
+STATUS
+SyscallGetNumberOfThreadsInInterval(
+    IN      QWORD                   StartCreateTime,
+    IN      QWORD                   EndCreateTime,
+    OUT     QWORD*                  NumberOfThreads
+    );
+
+STATUS
+SyscallSwapOut(
+    IN      PVOID                   VirtualAddress
+    );

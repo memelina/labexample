@@ -92,6 +92,7 @@ static const COMMAND_DEFINITION COMMANDS[] =
     { "wrmsr", "0x$INDEX 0x$VALUE\n\t$INDEX is the MSR to write\n\t$VALUE is the value to place in the MSR", (PFUNC_GenericCommand) CmdWrmsr, 2, 2},
     { "chkad", "Check if paging accessed/dirty bits mechanism is working", (PFUNC_GenericCommand) CmdCheckAd, 0, 0},
     { "spawn", "$CPU_BOUND $IO_BOUND\n\tNumber of CPU bound threads to spawn\n\tNumber of IO bound threads to spawn", (PFUNC_GenericCommand) CmdSpawnThreads, 2, 2},
+    { "testdescendents", "Tests descendant count tracking with thread hierarchy", (PFUNC_GenericCommand) CmdTestDescendents, 0, 0},
     { "cpuid", "[0x$INDEX] [0x$SUBINDEX]\n\tIf index is not specified lists all available CPUID values"
                 "\n\tIf subindex is specified displays subleaf information", (PFUNC_GenericCommand) CmdCpuid, 0, 2},
     { "ipi", "$MODE [$DEST] {$WAIT]\n\tSee SMP_IPI_SEND_MODE for destination mode\n\t$DEST - processor IDs"
@@ -250,7 +251,6 @@ _CmdExecLine(
             return FALSE;
         }
 
-        // warning C4127: conditional expression is constant
 MSVC_WARNING_SUPPRESS(4127)
         while (TRUE)
         {
@@ -266,14 +266,12 @@ MSVC_WARNING_SUPPRESS(4127)
             argIndex = argIndex + 1;
         }
 
-        // we have a command
 GNU_WARNING_IGNORE("-Wincompatible-pointer-types")
         bExit = ExecCmd(argIndex, pCmdArgs);
 GNU_WARNING_ERROR("-Wincompatible-pointer-types")
     }
     else
     {
-        // just plain old text
         printf("%s\n", CommandLine);
     }
 

@@ -5,8 +5,6 @@
 #include "cal_seh.h"
 
 WARNING_PUSH
-
-// warning C4200: nonstandard extension used: zero-sized array in struct/union
 MSVC_WARNING_DISABLE(4200)
 
 typedef struct _IPC_EVENT
@@ -16,8 +14,6 @@ typedef struct _IPC_EVENT
     PVOID                   Context;
 
     BOOLEAN                 SignalTermination;
-
-    // valid only if SignalTermination is TRUE
     EVENT                   TerminationEvent;
 
     PFUNC_FreeFunction      FreeFunction;
@@ -183,9 +179,6 @@ IpcProcessEvent(
     ASSERT( NULL != pEvent->Function );
 
     funcStatus = pEvent->Function(pEvent->Context);
-
-    // must be used before RfcDereference because the event
-    // could become invalid if the ref count gets to 0
     signalTermination = pEvent->SignalTermination;
 
     newRefCount = RfcDereference(&pEvent->RefCnt);

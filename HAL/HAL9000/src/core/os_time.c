@@ -14,12 +14,10 @@ OsTimeGetCurrentDateTime(
 
     CmosReadData(&cmosData);
 
-    // set date
+
     result.Date.Year = cmosData.Year;
     result.Date.Month = cmosData.Month;
     result.Date.Day = cmosData.Day;
-
-    // set time
     result.Time.Hour = cmosData.Hour;
     result.Time.Minute = cmosData.Minute;
     result.Time.Second = cmosData.Second;

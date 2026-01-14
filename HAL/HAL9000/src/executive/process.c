@@ -8,6 +8,7 @@
 #include "um_application.h"
 #include "bitmap.h"
 #include "pte.h"
+#include "page_access_tracker.h"
 #include "cal_annotate.h"
 #include "cal_atomic.h"
 #include "cal_seh.h"
@@ -104,7 +105,6 @@ _ProcessParseCommandLine(
     IN_OPT_Z    char*       CommandLine
     );
 
-// Called when the reference count reaches zero
 static FUNC_FreeFunction            _ProcessDestroy;
 
 _No_competing_thread_
@@ -118,8 +118,6 @@ ProcessSystemPreinit(
     ASSERT(ARRAYSIZE(m_processData.PidBitmapBuffer) == BitmapPreinit(&m_processData.PidBitmap, PCID_TOTAL_NO_OF_VALUES));
 
     BitmapInit(&m_processData.PidBitmap, m_processData.PidBitmapBuffer);
-
-    // the value zero cannot be used when CR4.PCIDE == 1, i.e. when PCID are used
     BitmapSetBit(&m_processData.PidBitmap, 0);
 
     MutexInit(&m_processData.PidBitmapLock, FALSE);
@@ -158,17 +156,11 @@ ProcessSystemInitSystemProcess(
         LOG_FUNC_ERROR("_ProcessInit", status);
         return status;
     }
-
-    // This must be set here (as early as possible), it will be used by many process and MMU functions
-    // to validate they are called accordingly
     m_processData.SystemProcess = pProcess;
 
     LOG_TRACE_PROCESS("Will initialize virtual space for system process!\n");
 
     MmuInitAddressSpaceForSystemProcess();
-
-    // When this function will be called only the BSP will be active and only its main
-    // thread will be running
     ProcessInsertThreadInList(pProcess, GetCurrentThread());
 
     return status;
@@ -208,9 +200,6 @@ ProcessExecuteForEachProcessEntry(
     return status;
 }
 
-//  warning C26130: Missing annotation _Requires_lock_held_(Process->PagingData->Lock) or _No_competing_thread_ at function 'ProcessActivatePagingTables'.
-// Otherwise it could be a race condition. Variable 'Process->PagingData->Data' should be protected by lock 'Process->PagingData->Lock'.
-// I do remember having a look at this function a lot of times, it's OK (I don't remember what the problem is though :( )
 WARNING_PUSH
 MSVC_WARNING_DISABLE(26130)
 
@@ -257,11 +246,7 @@ ProcessCreate(
 
     __try
     {
-        // It's impossible to create a process (ATM) without specifying a full PATH
-        // => it's ok to add +1
-        // Even if it were a relative path (in the current folder) it's not a problem:
-        // the commonlib implementation of strrchr returns a pointer to the initial string
-        // if the character is not found
+    
         status = _ProcessInit(strrchr(PathToExe, '\\') + 1,
                               Arguments,
                               &pProcess);
@@ -272,9 +257,6 @@ ProcessCreate(
         }
         LOG_TRACE_PROCESS("Successfully initialized process!\n");
 
-        // This function must be called before MmuCreateAddressSpaceForProcess to be able to
-        // determine the address from which the VA allocations should start (so they'll not
-        // conflict with the PE image)
         status = UmApplicationRetrieveHeader(PathToExe, pProcess);
         if (!SUCCEEDED(status))
         {
@@ -291,7 +273,6 @@ ProcessCreate(
         }
         LOG_TRACE_PROCESS("Successfully created VA space for process!\n");
 
-        // Start execution
         status = UmApplicationRun(pProcess, FALSE, NULL);
         if (!SUCCEEDED(status))
         {
@@ -314,11 +295,6 @@ ProcessCreate(
         else
         {
             ASSERT(pProcess != NULL);
-
-            // Increment the reference count so the process will still be valid even if it
-            // terminates (i.e. the number of threads reach 0) - this is required because
-            // we return the process pointer and we expect an explicit call to ProcessCloseHandle
-            // to be able to destroy the object (i.e. for its ref count to reach zero)
             _ProcessReference(pProcess);
             *Process = pProcess;
         }
@@ -399,10 +375,6 @@ ProcessTerminate(
 
     pCurrentThread = GetCurrentThread();
     bFoundCurThreadInProcess = FALSE;
-
-    // Go through the list of threads and notify each thread of termination
-    // For the current thread (if it belongs to the process being terminated)
-    // explicitly call ThreadExit
     LockAcquire(&Process->ThreadListLock, &oldState);
     for (PLIST_ENTRY pEntry = Process->ThreadList.Flink;
          pEntry != &Process->ThreadList;
@@ -423,9 +395,6 @@ ProcessTerminate(
 
     if (bFoundCurThreadInProcess)
     {
-        /// TODO: find out if we should also dereference the process here
-        /// the idea is that the calling thread certainly didn't close the process handle
-        /// => there is that extra reference hanging in the air
         ThreadExit(STATUS_JOB_INTERRUPTED);
         NOT_REACHED;
     }
@@ -461,8 +430,6 @@ _ProcessInit(
 
     pProcess = NULL;
     status = STATUS_SUCCESS;
-
-    // we add +1 because of the NULL terminator
     nameSize = (strlen(Name)+1)*sizeof(char);
     bRefCntInitialized = FALSE;
 
@@ -484,8 +451,6 @@ _ProcessInit(
             LOG_FUNC_ERROR("RfcInit", status);
             __leave;
         }
-
-        // It's ok to call ProcessDerefence from this point (the reference counter is initialized)
         bRefCntInitialized = TRUE;
 
         status = ExEventInit(&pProcess->TerminationEvt,
@@ -516,7 +481,6 @@ _ProcessInit(
         }
         strcpy(pProcess->ProcessName, Name);
 
-        // Setup Process->FullCommandLine
         status = _ProcessParseCommandLine(pProcess, Arguments);
         if (!SUCCEEDED(status))
         {
@@ -529,9 +493,10 @@ _ProcessInit(
         LockInit(&pProcess->ThreadListLock);
         LockSetName(&pProcess->ThreadListLock, "ProcThrList");
 
-        // Do this as late as possible - we want to interfere as little as possible
-        // with the system management in case something goes wrong (PID + full process
-        // list management)
+        if (strcmp(Name, "System") != 0) {
+            pProcess->PageAccessTracker = PageAccessTrackerAlloc();
+        }
+
         pProcess->Id = _ProcessSystemRetrieveNextPid();
 
         MutexAcquire(&m_processData.ProcessListLock);
@@ -573,9 +538,6 @@ _ProcessParseCommandLine(
 
     ASSERT(Process != NULL);
     ASSERT(Process->ProcessName != NULL);
-
-    // strlen(CommandLine) + 1 because we have to add a space char between the program name and the last of the command line
-    // +1 at the end because strlen(Process->ProcessName) returns the length of the process name without the NULL terminator
     fullCmdLineSize = strlen(Process->ProcessName) +
                         (CommandLine != NULL ? strlen(CommandLine) + 1 : 0) +
                         1;
@@ -622,8 +584,6 @@ _ProcessParseCommandLine(
         else
         {
             Process->FullCommandLine = pFullCmdLine;
-
-            // +1 for the ProcessName
             Process->NumberOfArguments = noOfArgs + 1;
         }
     }
@@ -657,9 +617,6 @@ ProcessInsertThreadInList(
     ASSERT(activeThreads <= Process->NumberOfThreads);
 
     InsertTailList(&Process->ThreadList, &Thread->ProcessList);
-
-    // While there are still threads running the process MUST not be
-    // destroyed => reference it
     _ProcessReference(Process);
 
     LockRelease(&Process->ThreadListLock, oldState);
@@ -679,9 +636,6 @@ ProcessNotifyThreadTermination(
     ASSERT(pProcess != NULL);
 
     activeThreads = AtomicDecrement32(&pProcess->ActiveThreads);
-
-    // Once there are no more active threads in the process we need set the process exit
-    // status and signal the process termination event
     if (activeThreads == 0)
     {
         LOG_TRACE_PROCESS("Last thread [%s] is finishing in process [%s]\n",
@@ -717,9 +671,6 @@ ProcessRemoveThreadFromList(
 
     LockRelease(&pProcess->ThreadListLock, oldState);
 
-    // If the number of threads in the process has reached 0 it's clear that it's
-    // impossible for new threads to spawn => we can dereference the process
-    // The process might not be destroyed yet if there is still an open handle to it
     if (remainingThreads == 0)
     {
         _ProcessDereference(pProcess);
@@ -739,15 +690,10 @@ _ProcessDestroy(
     ASSERT(!ProcessIsSystem(Process));
     ASSERT(NULL == Context);
 
-    // It would be really weird if we could destroy the process VAS while there are
-    // still some running threads
     ASSERT(Process->NumberOfThreads == 0);
 
     LOG_TRACE_PROCESS("Will destroy process with PID 0x%X\n", Process->Id);
 
-    // It's ok to use the remove entry list function because when we create the process we call
-    // InitializeListHead => the RemoveEntryList has no problem with an empty list as long as it
-    // is initialized :)
     MutexAcquire(&m_processData.ProcessListLock);
     RemoveEntryList(&Process->NextProcess);
     MutexRelease(&m_processData.ProcessListLock);
@@ -772,15 +718,16 @@ _ProcessDestroy(
         ExecutableLoaderUninit(&(Process->LoaderContext));
     }
 
-    // Because the system process will never be destroyed it is ok to free
-    // these memory addresses unconditionally
+ 
     MmuDestroyAddressSpaceForProcess(Process);
+
+    if (Process->PageAccessTracker != NULL) {
+        PageAccessTrackerFree(Process->PageAccessTracker);
+        Process->PageAccessTracker = NULL;
+    }
 
     if (Process->Id != 0)
     {
-        // This should be done only after MmuDestroyVirtualSpaceForProcess, that
-        // function is also responsible for destroying all cached translations for
-        // this process ID
         _ProcessSystemFreePid(Process->Id);
     }
 

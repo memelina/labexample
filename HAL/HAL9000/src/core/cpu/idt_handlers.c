@@ -108,14 +108,9 @@ IMPORT_GENERIC_ISR(252); IMPORT_GENERIC_ISR(253); IMPORT_GENERIC_ISR(254); IMPOR
 
 #define CREATE_TASK_GATE_DESC(addr,idx,cs,ist)             IdtInstallDescriptor((idx),(cs),SystemSegment64BitTaskGate,(ist),TRUE,(addr))
 
-// The ONLY difference between an interrupt and a trap gate is that the
-// INTERRUPT gate clears the IF flag => no more interrupts in the current handler
 #define CREATE_INTERRUPT_GATE_DESC(addr,idx,cs,ist)        IdtInstallDescriptor((idx),(cs),SystemSegment64BitInterruptGate,(ist),TRUE,(addr))
 #define CREATE_TRAP_GATE_DESC(addr,idx,cs,ist)             IdtInstallDescriptor((idx),(cs),SystemSegment64BitTrapGate,(ist),TRUE,(addr))
 
-// The lower the value of the IST index the likelier it is for the exception to use the IST
-// i.e. we may have a limited number of ISTs (define by the TSS to only 7)
-// As a result we'll have some handlers using the same IST
 #define IST_DB          5
 #define IST_BP          6
 #define IST_NMI         7

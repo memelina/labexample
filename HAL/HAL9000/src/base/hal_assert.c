@@ -23,7 +23,7 @@ void
         assertValue = AtomicExchange32(&m_osAsserted, 1);
         if (0 == assertValue)
         {
-            // we are the first to assert
+        
             LOGP_ERROR("Sending IPI to other processors\n");
             SmpSendPanic();
         }

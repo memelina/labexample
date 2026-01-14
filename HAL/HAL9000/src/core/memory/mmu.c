@@ -47,8 +47,6 @@
 #pragma pack(push,1)
 
 WARNING_PUSH
-
-// warning C4201: nonstandard extension used: nameless struct/union
 MSVC_WARNING_DISABLE(4201)
 typedef union _PAGE_FAULT_ERR_CODE
 {
@@ -391,8 +389,6 @@ MmuInitSystem(
                              alignedKernelSize + TEMP_STACK_SIZE + STACK_GUARD_SIZE);
     pmmBaseAddress = pNewStackTop;
     m_mmuData.TemporaryStackBase = pNewStackTop - TEMP_STACK_SIZE;
-
-    // change to new stack
     LOGL("Will change to a temporary stack at 0x%X\n", pNewStackTop );
     CpuMuChangeStack(pNewStackTop);
 
@@ -417,10 +413,6 @@ MmuInitSystem(
     }
 
     LOG("_MmuInitPagingSystem succeeded\n");
-
-    // The start VA of the VMM structures will be placed after we reserved as many bytes for the paging structures
-    // as there is the highest physical address. This space will be shared by all the processes in the system and
-    // they'll ALL need to have virtual addresses on which the VA2PA and PA2VA macros work
     pVmmAddressBase = (PVOID) PtrDiff(PA2VA(PmmGetHighestPhysicalMemoryAddressAvailable()), PAGE_SIZE);
 
     status = VmmInit(pVmmAddressBase);
@@ -431,9 +423,6 @@ MmuInitSystem(
     }
 
     LOG("VmmInit suceeded\n");
-
-    // reserve and map the first page used by the
-    // virtual memory manager
     status = _MmuReserveAndMapMemory(&m_mmuData.PagingData.Data,
                                      pVmmAddressBase,
                                      PAGE_SIZE,
@@ -446,8 +435,6 @@ MmuInitSystem(
         return status;
     }
 
-    // reserve and map the allocation bitmap used by the
-    // physical memory manager
     status = _MmuReserveAndMapMemory(&m_mmuData.PagingData.Data,
                                      pmmBaseAddress,
                                      pmmSizeRequired,
@@ -460,7 +447,6 @@ MmuInitSystem(
         return status;
     }
 
-    // maps the kernel to memory
     status = _MmuMapKernelMemory(&m_mmuData.PagingData.Data,
                                  (PHYSICAL_ADDRESS) ((QWORD) bootInfo->KernelBaseAddress),
                                  &(m_mmuData.KernelInfo));
@@ -471,9 +457,6 @@ MmuInitSystem(
     }
 
     LOG("_MmuMapKernelMemory suceeded\n");
-
-    // Switch to a temporary stack (which is mapped) until we can dynamically allocate
-    // memory from the heap
     status = _MmuRemapStack(&m_mmuData.PagingData.Data,
                             m_mmuData.TemporaryStackBase,
                             TEMP_STACK_SIZE
@@ -498,17 +481,10 @@ MmuInitSystem(
                              (const HAL_MEMORY_MAP *) &(bootInfo->MemoryMap));
 
     LOG("Will change to new paging structures\n");
-    // #PF's are treatable only after we switch to the new CR3
-    // and we initialize the reservation system
 
-    // We can't use the VmmChangeCr3 function because that functions expects a PCID
-    // and an invalidate parameter which we currently don't until we spawn the system
-    // process
     AsmWriteCr3((QWORD) m_mmuData.PagingData.Data.BasePhysicalAddress);
     LOG("Changed to new cr3\n");
     VmmInitReservationSystem();
-
-    // The heap from which all the kernel allocations come from
     status = _MmuInitializeHeap(&m_mmuData.Heaps[MmuHeapIndexNormal],
                                 HEAP_NORMAL_BASE_MEMORY,
                                 HEAP_NORMAL_PERCENTAGE,
@@ -520,12 +496,6 @@ MmuInitSystem(
         return status;
     }
     LOG("_MmuInitializeHeap succeeded for normal heap\n");
-
-    // Currently the special heap is only used by the worker thread responsible
-    // for zeroing each physical frame of memory after it was released
-    /// TODO: investigate why we need this, as far as I can remember we had some sort of
-    /// deadlock if we tried to allocate heap memory in the function responsible for freeing
-    /// the physical frames of memory
     status = _MmuInitializeHeap(&m_mmuData.Heaps[MmuHeapIndexSpecial],
                                 HEAP_SPECIAL_BASE_MEMORY,
                                 HEAP_SPECIAL_PERCENTAGE,
@@ -551,8 +521,6 @@ MmuDiscardIdentityMappings(
     PVOID tempStack = m_mmuData.TemporaryStackBase;
 
     ASSERT( NULL != tempStack );
-
-    // we must not release the physical pages
     MmuUnmapSystemMemory(KernelPhysicalBase, KernelSize);
 
     m_mmuData.TemporaryStackBase = NULL;
@@ -658,9 +626,6 @@ MmuMapMemoryEx(
 
     LOG_TRACE_MMU("Physical address: 0x%X\n", PhysicalAddress);
     LOG_TRACE_MMU("Size: 0x%x\n", Size);
-
-    // get page-aligned PA and size
-    // Unfortunately we cannot consider the PA 0 invalid because we may need to map it at some point (ACPI)
     alignedPhysicalAddress = (PHYSICAL_ADDRESS) AlignAddressLower(PhysicalAddress, PAGE_SIZE);
 
     alignmentDifferences = (DWORD) AddressOffset(PhysicalAddress, PAGE_SIZE);
@@ -1019,14 +984,12 @@ MmuCreateAddressSpaceForProcess(
 
     status = STATUS_SUCCESS;
 
-    // init will NULL so we can call the destroy function in case of failure
     Process->PagingData = NULL;
     Process->VaSpace = NULL;
 
     __try
     {
-        // Initialize the paging structures
-        // The kernel portion of the tables will be identical, only the UM part will differ
+    
         status = _MmuCreatePagingTables(&Process->PagingData);
         if (!SUCCEEDED(status))
         {
@@ -1035,9 +998,6 @@ MmuCreateAddressSpaceForProcess(
         }
 
         LOG_TRACE_MMU("Successfully created paging tables for process [%s]\n", ProcessGetName(Process));
-
-        // Create the VMM management structures (VMM_RESERVATION_SPACE) to describe the processes
-        // virtual memory allocations
         PVOID virtualImageBase = NULL;
         status = ExecutableLoaderGetVirtualImageBase(Process->LoaderContext, &virtualImageBase);
         if (!SUCCEEDED(status))
@@ -1084,17 +1044,8 @@ MmuDestroyAddressSpaceForProcess(
 
     if (Process->PagingData != NULL)
     {
-        // NOTE: from what I've realized nothing bad can happen if an interrupt
-        // occurs while we change our paging tables to those of another process
-        // this change does not modify the current's thread owner process or its
-        // paging structures so the original paging structures will be used in the
-        // interrupt handlers
-
-        // invalidate all PCID mappings => new processes can reuse
-        // PCID
+    
         ProcessActivatePagingTables(Process, TRUE);
-
-        // restore previous paging table
         ProcessActivatePagingTables(GetCurrentThread()->Process, !m_mmuData.PcidSupportAvailable);
 
         _MmuDestroyPagingTables(Process->PagingData);
@@ -1115,14 +1066,8 @@ MmuInitAddressSpaceForSystemProcess(
     ASSERT(pProcess != NULL);
     ASSERT(ProcessIsSystem(pProcess));
 
-    // The system process is special, we will not allocate paging data or a VA space
-    // because we already have one
     pProcess->PagingData = &m_mmuData.PagingData;
     pProcess->VaSpace = VmmRetrieveReservationSpaceForSystemProcess();
-
-    /// TODO: I have no idea why the PE_NT_HEADER_INFO is allocated dynamically
-    /// Nothing bad happens, I just don't know if we should keep this
-    // DS: Now it must be allocated dynamically...
     if (m_mmuData.KernelInfo.IsPe)
     {
         ExectuableLoaderInitFromPEHeader(&(pProcess->LoaderContext), &(m_mmuData.KernelInfo.Header.PeHeader));
@@ -1189,20 +1134,12 @@ MmuAllocStack(
     PVMM_RESERVATION_SPACE pVaSpace;
 
     ASSERT( IsAddressAligned( StackSize, PAGE_SIZE ));
-
-    /// TODO: could also add upper protection for the stack (should not happen on normal execution because
-    /// the stack grows downwards, but it may happen when the stack contents are manipulated by our functions
-    /// such as GSConvertCookiesForNewStack, _ThreadSetupInitialState or _ThreadSetupMainThreadUserStack
-
-    // if we want to protect the stack we'll allocate an additional safeguard PAGE
     stackGuardSize = ProtectStack ? STACK_GUARD_SIZE : 0;
     totalAllocationSize = StackSize + stackGuardSize;
     allocTypeCommit = VMM_ALLOC_TYPE_COMMIT;
     allocTypeCommit |= (LazyMap ? 0 : VMM_ALLOC_TYPE_NOT_LAZY);
     pPagingData = (Process == NULL) ? &m_mmuData.PagingData : Process->PagingData;
     pVaSpace = (Process == NULL) ? NULL : Process->VaSpace;
-
-    // Reserve the StackSize requested + the size of the guard (if any)
     pStackBase = VmmAllocRegionEx(NULL,
                                   totalAllocationSize,
                                   VMM_ALLOC_TYPE_RESERVE,
@@ -1224,9 +1161,6 @@ MmuAllocStack(
     LOG_TRACE_COMP(LogComponentGeneric | LogComponentThread,
         "Total stack size (including guard region): 0x%x\n", totalAllocationSize );
 
-    // commit the memory only after the stack guard
-    // This way we'll have STACK_GUARD_SIZE bytes unmapped and uncommitted after the
-    // stack is depleted and we'll easily detect a stack overflow
     pCommitedStackBase = VmmAllocRegionEx(pStackBase + stackGuardSize,
                                           StackSize,
                                           allocTypeCommit,
@@ -1239,8 +1173,6 @@ MmuAllocStack(
                                           );
     if (NULL == pCommitedStackBase)
     {
-        // this is weird
-        // and should never happen
         LOG_ERROR("VmmAllocRegion didn't manage to commit previously reserved memory!\n");
         return NULL;
     }
@@ -1294,8 +1226,6 @@ MmuIsBufferValid(
         return STATUS_INVALID_PARAMETER4;
     }
 
-    // This is a temporary hack, we should also check the access rights, however HAL9000 currently does not support
-    // these checks in case the buffer is inside the binary
     PVOID virtualBase;
     DWORD imageSize;
 
@@ -1386,7 +1316,7 @@ MmuGetSystemVirtualAddressForUserBuffer(
     }
     __finally
     {
-        // We need to free the MDL no matter what (success or failure)
+  
         if (pMdl != NULL)
         {
             MdlFree(pMdl);
@@ -1395,7 +1325,6 @@ MmuGetSystemVirtualAddressForUserBuffer(
 
         if (SUCCEEDED(status))
         {
-            // The UserAddress may not have been page aligned - re-offset it
             *KernelAddress = PtrOffset(pKernelAddress, AddressOffset(UserAddress, PAGE_SIZE));
         }
     }
@@ -1558,15 +1487,12 @@ _MmuInitPagingSystem(
         return status;
     }
 
-    // calculate size of paging structure
     framesForPagingStructures = _MmuCalculateReservedFrames(PAGING_STRUCTURES_BASE_MEMORY,
                                                             PAGING_STRUCTURES_PERCENTAGE,
                                                             PmmGetTotalSystemMemory()
                                                             );
 
     LOG("Frames reserved for paging structures 0x%x\n", framesForPagingStructures);
-
-    // Reserve the physical memory for the paging structures
     basePa = PmmReserveMemoryEx(framesForPagingStructures,
                                 VA2PA(BaseAddress)
                                 );
@@ -1577,8 +1503,6 @@ _MmuInitPagingSystem(
         LOG_FUNC_ERROR("MmuRequestMemoryEx", status);
         return status;
     }
-
-    // Zero the PML4 - else we may have all sorts of junk there
     memzero((PVOID)PA2VA(basePa), PAGE_SIZE);
 
     status = VmmSetupPageTables(&m_mmuData.PagingData.Data,
@@ -1604,8 +1528,6 @@ _MmuElfRetrieveKernelInfoAndValidate(
     )
 {
     STATUS status;
-
-    // The ELF parser will do the checks for us
     status = ElfRetrieveFileHeader(KernelBase, ImageSize, &(KernelInfo->Header.ElfHeader));
 
     if (SUCCEEDED(status))
@@ -1614,9 +1536,6 @@ _MmuElfRetrieveKernelInfoAndValidate(
         KernelInfo->ImageBase = KernelBase;
         KernelInfo->ImageSize = ImageSize;
     }
-
-    // TODO: DS Calculate image size, we know our loader does its job so it
-    // is not necessary to do this check 
 
     return status;
 }
@@ -1732,9 +1651,6 @@ _MmuRemapStack(
     ASSERT(IsAddressAligned(StackSize, PAGE_SIZE));
 
     status = STATUS_SUCCESS;
-
-    // we will allocate the stack at the end of the kernel image + 2 * PAGE_SIZE
-    // this is so we'll have a free guard page in between
     pNewStackTop = (PBYTE)NewStackBase + StackSize;
 
     status = _MmuReserveAndMapMemory(PagingData,
@@ -1791,10 +1707,6 @@ _MmuMapElfInMemory(
         {
             continue;
         }
-
-        // This is simple because the linker script will align
-        // everything at page boundary, so no segments share pages
-        // We do not get here if this is not satisfied
 
         rights = 0;
         if (currentSegment.p_flags & PF_R)
@@ -1880,13 +1792,9 @@ _MmuMapPeInMemory(
     curSectionRequiredRights = 0;
     sectionSize = 0;
     pAlignedAddress = NULL;
-
-    // the first section will start after the headers end
     remainingSizeUntilPageAlignFromPrevSections = PAGE_SIZE - AddressOffset(HeaderInfo->SizeOfHeaders, PAGE_SIZE);
 
     LOG_TRACE_MMU("PE image base is 0x%X\n", HeaderInfo->ImageBase);
-
-    // need to map headers if they occupy at least one page
     for (PVOID pHeaderPage = AddressToMap;
          pHeaderPage < (PVOID) PtrDiff(PtrOffset(AddressToMap, HeaderInfo->SizeOfHeaders), PAGE_SIZE);
          pHeaderPage = PtrOffset(pHeaderPage, PAGE_SIZE))
@@ -1901,7 +1809,7 @@ _MmuMapPeInMemory(
                              );
     }
 
-    // map each section
+
     for (DWORD i = 0; i < HeaderInfo->NumberOfSections; ++i)
     {
         PE_SECTION_INFO section;
@@ -1920,19 +1828,12 @@ _MmuMapPeInMemory(
 
         LOG_TRACE_MMU("Will map section at 0x%X of size 0x%x\n", section.BaseAddress, section.Size);
 
-        // The PE header tells us the section of the size without regard to the image's alignment
         sectionSize = AlignAddressUpper(section.Size, HeaderInfo->ImageAlignment);
 
-        // determine section rights
         curSectionRequiredRights  = IsBooleanFlagOn( section.Characteristics, IMAGE_SCN_MEM_READ ) ? PAGE_RIGHTS_READ : 0;
         curSectionRequiredRights |= IsBooleanFlagOn( section.Characteristics, IMAGE_SCN_MEM_WRITE ) ? PAGE_RIGHTS_WRITE : 0;
         curSectionRequiredRights |= IsBooleanFlagOn( section.Characteristics, IMAGE_SCN_MEM_EXECUTE ) ? PAGE_RIGHTS_EXECUTE : 0;
-
-        // we don't support sections which are write/execute, it's simply a bad practice and no compiler should
-        // generate this kind of code
         ASSERT(!IsBooleanFlagOn(curSectionRequiredRights,PAGE_RIGHTS_WRITE | PAGE_RIGHTS_EXECUTE));
-
-        // We do not have enough memory in this section to map the whole page
         if ( sectionSize < remainingSizeUntilPageAlignFromPrevSections )
         {
             LOG_TRACE_MMU("Remaining 0x%x, section size 0x%x\n",
@@ -1941,18 +1842,9 @@ _MmuMapPeInMemory(
 
             ASSERT(remainingSizeUntilPageAlignFromPrevSections > sectionSize);
             remainingSizeUntilPageAlignFromPrevSections = remainingSizeUntilPageAlignFromPrevSections - sectionSize;
-
-            // there may be more than 2 sections in a single page of memory
             prevSectionRequiredRights = prevSectionRequiredRights | curSectionRequiredRights;
-
-            // continue to next section
             continue;
         }
-
-        // Calculate the absolute VA where the section will be placed in the new mapping and page align it (it's ok to
-        // do this - we need to also map the leftovers from the previous section (if there are any)
-        // The reason why we don't first map the previous section is that the requested rights may differ between sections
-        // and there's no benefit in calling the function twice
         pAlignedAddress = (PVOID) AlignAddressLower(
                                     PtrOffset(AddressToMap,
                                               PtrDiff(section.BaseAddress,
@@ -1963,15 +1855,12 @@ _MmuMapPeInMemory(
 
         if (0 != remainingSizeUntilPageAlignFromPrevSections)
         {
-            // map first page of this section, this is shared with the last page
-            // of the previous section(s)
+    
             LOG_TRACE_MMU("Will map 0x%X -> 0x%X with rights 0x%x\n",
                           MmuGetPhysicalAddress(PtrOffset(HeaderInfo->ImageBase, PtrDiff(pAlignedAddress,AddressToMap))),
                           pAlignedAddress,
                           prevSectionRequiredRights | curSectionRequiredRights);
 
-            // Because the alignment of the sections may be less than a PAGE_SIZE we may incur executables which
-            // have this undesirable property (of having a PAGE mapped with both execute and write rights)
             if(IsBooleanFlagOn(prevSectionRequiredRights | curSectionRequiredRights, PAGE_RIGHTS_EXECUTE | PAGE_RIGHTS_WRITE))
             {
                 LOG_WARNING("Section rights will be Write + Execute!!\n");
@@ -1991,12 +1880,7 @@ _MmuMapPeInMemory(
             sectionSize = sectionSize - remainingSizeUntilPageAlignFromPrevSections;
         }
 
-        // how much bytes are remaining until the page boundary is reached
         remainingSizeUntilPageAlignFromPrevSections = PAGE_SIZE - AddressOffset(sectionSize, PAGE_SIZE);
-
-        // We can't map half a page (or anything less than it) that's why we do the comparison from
-        // the aligned address + PAGE_SIZE because we need to have the whole PAGE contained in the current
-        // section to be able to map it;
         for (PVOID pPage = pAlignedAddress;
              PtrOffset(pPage, PAGE_SIZE) <= PtrOffset(pAlignedAddress, sectionSize);
              pPage = PtrOffset(pPage, PAGE_SIZE))
@@ -2015,23 +1899,15 @@ _MmuMapPeInMemory(
                                  FALSE
                                  );
         }
-
-        // we certainly mapped all the memory related to the previous sections
-        // => update previous section rights to reflect the rights of the current area
         prevSectionRequiredRights = curSectionRequiredRights;
     }
 
-    // The last section may have not ended nicely at the PAGE boundary => we may need to
-    // map it afterwards
     if (sectionSize != 0)
     {
         LOG_TRACE_MMU("Will map 0x%X -> 0x%X with rights 0x%x\n",
                       MmuGetPhysicalAddress(PtrOffset(HeaderInfo->ImageBase, PtrDiff(pAlignedAddress, AddressToMap))),
                       pAlignedAddress,
                       prevSectionRequiredRights);
-
-        // This can occur if there are multiple sections at the end of the PE which do not add up
-        // to a full page
         if (IsBooleanFlagOn(prevSectionRequiredRights, PAGE_RIGHTS_EXECUTE | PAGE_RIGHTS_WRITE))
         {
             LOG_WARNING("Section rights will be Write + Execute!!\n");
@@ -2095,8 +1971,6 @@ _MmuMapKernelMemory(
         return status;
     }
 
-    // Perform identity mapping - needed by APs
-    // Will be discarded after all the APs get in 64-bit mode
     if (KernelInfo->IsPe)
     {
         status = _MmuMapPeInMemory(PagingData, &(KernelInfo->Header.PeHeader), VA2PA(KernelInfo->ImageBase));
@@ -2179,8 +2053,6 @@ _MmuInitializeHeap(
 
     status = STATUS_SUCCESS;
     allocType = VMM_ALLOC_TYPE_RESERVE | VMM_ALLOC_TYPE_COMMIT;
-
-    // calculate number of frames used by the heap
     framesForHeapStructures = _MmuCalculateReservedFrames(HeapBaseSize,
                                                           HeapPercentageSize,
                                                           PmmGetTotalSystemMemory()
@@ -2280,9 +2152,6 @@ _MmuRemapDisplay(
     IN          QWORD                   DisplaySize
     )
 {
-    // because of the way the PMM is implemented
-    // memory under 1MB is reserved and will never be allocated
-    // => we don't need to request the frames from the PMM
 
     VmmMapMemoryInternal(PagingData,
                          (PHYSICAL_ADDRESS) DisplayPhysicalAddress,
@@ -2301,9 +2170,7 @@ _MmuMapEfiRuntimeServices(
     IN HAL_MEMORY_MAP *MemoryMap
     )
 {
-    // We will map the UEFI Runtime Code
-    // Not really efficient to traverse again but
-    // we have no choice, this must be done after VMM setup
+
     BYTE *mmap;
     QWORD regionSize;
     
@@ -2318,7 +2185,7 @@ _MmuMapEfiRuntimeServices(
         if (memoryDescriptor->Attribute & EFI_MEMORY_RUNTIME)
         {
             regionSize = memoryDescriptor->NumberOfPages * PAGE_SIZE;
-            // We do not need to reserve this memory, as we did not consider it free earlier 
+    
             VmmMapMemoryInternal(PagingData,
                                 (PHYSICAL_ADDRESS) memoryDescriptor->PhysicalStart,
                                 AlignAddressUpper(regionSize, PAGE_SIZE),
@@ -2409,13 +2276,9 @@ MSVC_WARNING_SUPPRESS(4127)
                                );
         ASSERT( NULL != pAddr );
 
-        // zero the memory, that's our job :)
+    
         memzero(pAddr, noOfBytes);
-
-        // truly release physical addresses
         PmmReleaseMemory(pItem->PhysicalAddress, pItem->NumberOfFrames );
-
-        // it's ok, this does not release memory => no oo loop
         MmuUnmapSystemMemory(pAddr, noOfBytes);
 
         _MmuFreeFromPoolWithTag(MmuHeapIndexSpecial, pItem, HEAP_MMU_TAG );
